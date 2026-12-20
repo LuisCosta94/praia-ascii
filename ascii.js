@@ -6,6 +6,7 @@
 
 const PRIMEIRO_GLIFO = 32;
 const TOTAL_GLIFOS = 95;
+const GLIFOS_POR_LISTA = 20;
 const COLUNAS_MINIMAS = 240;
 const ALTURA_MAXIMA_CELULA = 8;
 const ALTURA_MINIMA_CELULA = 4;
@@ -48,6 +49,7 @@ const int AMOSTRAS = COLUNAS * LINHAS;
 const int ZONAS = 6;
 const int GLIFOS = ${TOTAL_GLIFOS};
 const int MATERIAIS = ${MATERIAIS.length};
+const int GLIFOS_POR_LISTA = ${GLIFOS_POR_LISTA};
 const int PRIMEIRO_PARADO = 5;
 const int ESPUMA = 1;
 const int OBJETO = 9;
@@ -60,8 +62,12 @@ uniform ivec2 tamanhoGrade;
 uniform vec3 zonasGlifoA[GLIFOS];
 uniform vec3 zonasGlifoB[GLIFOS];
 uniform int materiaisDoGlifo[GLIFOS];
+// Glifos de cada material, em ordem crescente: a busca percorre só os do material (água inclui os de espuma).
+uniform int glifosDoMaterial[MATERIAIS * GLIFOS_POR_LISTA];
+uniform int tamanhoDaLista[MATERIAIS];
 uniform vec3 densidadeEForma[MATERIAIS];
 uniform vec3 luzESorteio[MATERIAIS];
+uniform float saturacao;
 out vec4 saida;
 
 float luminosidade(vec3 cor) {
@@ -157,12 +163,10 @@ void main() {
   vec3 faixa = densidadeEForma[material];
   vec3 luz = luzESorteio[material];
   float densidade = densidadePelaLuz(material, luzMedia);
-  int listas = 1 << material;
   float parteEspuma = 0.;
   if (material == 0) {
     parteEspuma = somaEspuma / float(contagem[0]);
     densidade = mix(densidade, densidadePelaLuz(ESPUMA, luzMedia), parteEspuma);
-    listas |= 1 << ESPUMA;
   }
   vec3 alvoA;
   vec3 alvoB;
@@ -187,11 +191,8 @@ void main() {
   float contraste = min(1., (dot(alvoA, alvoA) + dot(alvoB, alvoB)) * 12.);
   int melhorGlifo = 0;
   float menorErro = 1e9;
-  for (int g = 0; g < GLIFOS; g++) {
-    bool permitido = (materiaisDoGlifo[g] & listas) != 0;
-    if (!permitido) {
-      continue;
-    }
+  for (int k = 0; k < tamanhoDaLista[material]; k++) {
+    int g = glifosDoMaterial[material * GLIFOS_POR_LISTA + k];
     float mediaGlifo = somar(zonasGlifoA[g], zonasGlifoB[g]) / 6.;
     float erroDensidade = mediaGlifo - mediaAlvo;
     vec3 erroA = zonasGlifoA[g] - mediaGlifo - alvoA;
@@ -210,7 +211,7 @@ void main() {
     }
   }
 
-  vec3 corViva = clamp(mix(vec3(luminosidade(corMedia)), corMedia, 1.15), 0., 1.);
+  vec3 corViva = clamp(mix(vec3(luminosidade(corMedia)), corMedia, saturacao), 0., 1.);
   saida = vec4(corViva, float(melhorGlifo) / 255.);
 }`;
 
@@ -225,13 +226,15 @@ uniform ivec2 tamanhoCelula;
 uniform vec2 origem;
 uniform float alturaTela;
 uniform float brilhoFundo;
+uniform bool divisaoExata;
 uniform float tintaDoGlifo[${TOTAL_GLIFOS}];
 out vec4 saida;
 
 void main() {
   vec2 pontoTela = vec2(gl_FragCoord.x, alturaTela - gl_FragCoord.y);
   ivec2 ponto = ivec2(floor(pontoTela - origem));
-  ivec2 celula = ivec2(floor(vec2(ponto) / vec2(tamanhoCelula)));
+  // A divisão em ponto flutuante pode dar 1,9999999 em 12 / 6 e jogar a primeira fileira da célula na célula de cima.
+  ivec2 celula = divisaoExata ? ponto / tamanhoCelula : ivec2(floor(vec2(ponto) / vec2(tamanhoCelula)));
   if (any(lessThan(ponto, ivec2(0))) || any(greaterThanEqual(celula, tamanhoGrade))) {
     saida = vec4(.024, .039, .063, 1);
     return;
@@ -307,7 +310,8 @@ function criarAlvo(gl, largura, altura) {
 }
 
 // Desenha os 95 caracteres lado a lado e devolve a tinta de cada pixel, de 0 a 255.
-function rasterizarGlifos(larguraCelula, alturaCelula) {
+// Com `esticar`, as maiúsculas vão do topo à base da célula, para as fileiras de letras não deixarem faixas escuras.
+function rasterizarGlifos(larguraCelula, alturaCelula, esticar = false) {
   const canvas = document.createElement('canvas');
   canvas.width = larguraCelula * TOTAL_GLIFOS;
   canvas.height = alturaCelula;
@@ -318,17 +322,22 @@ function rasterizarGlifos(larguraCelula, alturaCelula) {
   contexto.strokeStyle = 'white';
   contexto.textAlign = 'center';
   // Letra grande, engrossada e estreitada até a largura da célula: é a tinta que dá brilho à imagem.
-  contexto.font = `bold ${alturaCelula * 1.3}px Consolas, Menlo, "DejaVu Sans Mono", monospace`;
+  const familia = 'Consolas, Menlo, "DejaVu Sans Mono", monospace';
+  contexto.font = `bold 100px ${familia}`;
+  const alturaDaMaiuscula = contexto.measureText('H').actualBoundingBoxAscent;
+  const tamanho = esticar ? alturaCelula * 100 / alturaDaMaiuscula : alturaCelula * 1.3;
+  contexto.font = `bold ${tamanho}px ${familia}`;
   contexto.lineWidth = alturaCelula * 0.04;
   contexto.lineJoin = 'round';
   const estreitar = Math.min(1, larguraCelula / contexto.measureText('M').width);
+  const linhaDeBase = alturaCelula * (esticar ? 0.97 : 0.84);
   for (let glifo = 0; glifo < TOTAL_GLIFOS; glifo++) {
     const caractere = String.fromCharCode(PRIMEIRO_GLIFO + glifo);
     contexto.save();
     contexto.beginPath();
     contexto.rect(glifo * larguraCelula, 0, larguraCelula, alturaCelula);
     contexto.clip();
-    contexto.translate((glifo + 0.5) * larguraCelula, alturaCelula * 0.84);
+    contexto.translate((glifo + 0.5) * larguraCelula, linhaDeBase);
     contexto.scale(estreitar, 1);
     contexto.fillText(caractere, 0, 0);
     contexto.strokeText(caractere, 0, 0);
@@ -359,10 +368,16 @@ function medirTinta(pixels, larguraCelula, alturaCelula) {
 }
 
 class Ascii {
-  constructor(gl, proporcao) {
+  // opcoes: `materiais` (outra tabela, do mesmo tamanho), `brilhoFundo`, `saturacao`, `esticar` (letras que ocupam a altura
+  // inteira da célula) e `divisaoExata` (corrige a fileira escura das células cuja altura não é potência de 2).
+  constructor(gl, proporcao, opcoes = {}) {
     this.gl = gl;
     this.proporcao = proporcao;
-    this.brilhoFundo = 0.39;
+    this.materiais = opcoes.materiais ?? MATERIAIS;
+    this.esticar = opcoes.esticar ?? false;
+    this.brilhoFundo = opcoes.brilhoFundo ?? 0.39;
+    this.saturacao = opcoes.saturacao ?? 1.15;
+    this.divisaoExata = opcoes.divisaoExata ?? false;
     this.zoom = 1;
     this.alturaCelulaFixa = 0;
     this.cobrirTela = false;
@@ -379,14 +394,25 @@ class Ascii {
     const programa = this.programaGrade;
 
     // As formas são medidas em um tamanho fixo, para a escolha do glifo não depender da janela.
-    const { zonas } = medirTinta(rasterizarGlifos(20, 32), 20, 32);
+    const { zonas } = medirTinta(rasterizarGlifos(20, 32, this.esticar), 20, 32);
     const zonasA = zonas.filter((_, i) => i % 6 < 3);
     const zonasB = zonas.filter((_, i) => i % 6 >= 3);
 
     const materiaisDoGlifo = new Int32Array(TOTAL_GLIFOS);
-    MATERIAIS.forEach((material, numero) => {
+    this.materiais.forEach((material, numero) => {
       for (const caractere of material.glifos) {
         materiaisDoGlifo[caractere.charCodeAt(0) - PRIMEIRO_GLIFO] |= 1 << numero;
+      }
+    });
+    // Água e espuma dividem a lista do material 0.
+    const glifosDoMaterial = new Int32Array(MATERIAIS.length * GLIFOS_POR_LISTA);
+    const tamanhoDaLista = new Int32Array(MATERIAIS.length);
+    this.materiais.forEach((_, numero) => {
+      const mascara = numero === 0 ? 0b11 : 1 << numero;
+      for (let g = 0; g < TOTAL_GLIFOS; g++) {
+        if (materiaisDoGlifo[g] & mascara) {
+          glifosDoMaterial[numero * GLIFOS_POR_LISTA + tamanhoDaLista[numero]++] = g;
+        }
       }
     });
 
@@ -394,8 +420,10 @@ class Ascii {
     gl.uniform3fv(programa.local('zonasGlifoA'), zonasA);
     gl.uniform3fv(programa.local('zonasGlifoB'), zonasB);
     gl.uniform1iv(programa.local('materiaisDoGlifo'), materiaisDoGlifo);
-    gl.uniform3fv(programa.local('densidadeEForma'), MATERIAIS.flatMap(m => [...m.densidade, m.forma]));
-    gl.uniform3fv(programa.local('luzESorteio'), MATERIAIS.flatMap(m => [...m.luz, m.sorteio]));
+    gl.uniform1iv(programa.local('glifosDoMaterial'), glifosDoMaterial);
+    gl.uniform1iv(programa.local('tamanhoDaLista'), tamanhoDaLista);
+    gl.uniform3fv(programa.local('densidadeEForma'), this.materiais.flatMap(m => [...m.densidade, m.forma]));
+    gl.uniform3fv(programa.local('luzESorteio'), this.materiais.flatMap(m => [...m.luz, m.sorteio]));
   }
 
   // Usa a maior célula que ainda dê o mínimo de colunas. Larguras e alturas em pixels da tela.
@@ -440,7 +468,7 @@ class Ascii {
     // Redesenhar as letras no tamanho final mantém as bordas nítidas.
     const largura = this.larguraCelula * novoZoom;
     const altura = this.alturaCelula * novoZoom;
-    const pixels = rasterizarGlifos(largura, altura);
+    const pixels = rasterizarGlifos(largura, altura, this.esticar);
     this.tintaDoGlifo = medirTinta(pixels, largura, altura).total;
     gl.bindTexture(gl.TEXTURE_2D, this.atlas);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -474,6 +502,7 @@ class Ascii {
     programaGrade.ligarTextura('forma', forma.textura, 1);
     gl.uniform2f(programaGrade.local('tamanhoCena'), cena.largura, cena.altura);
     gl.uniform2i(programaGrade.local('tamanhoGrade'), this.colunas, this.linhas);
+    gl.uniform1f(programaGrade.local('saturacao'), this.saturacao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     const programaTela = this.programaTela;
@@ -487,6 +516,7 @@ class Ascii {
     gl.uniform2f(programaTela.local('origem'), Math.round(this.x), Math.round(this.y));
     gl.uniform1f(programaTela.local('alturaTela'), this.alturaTela);
     gl.uniform1f(programaTela.local('brilhoFundo'), this.brilhoFundo);
+    gl.uniform1i(programaTela.local('divisaoExata'), this.divisaoExata);
     gl.uniform1fv(programaTela.local('tintaDoGlifo'), this.tintaDoGlifo);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }

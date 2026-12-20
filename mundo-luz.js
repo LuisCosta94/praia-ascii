@@ -5,12 +5,29 @@
 // Rotação do céu em torno do eixo vertical, em radianos por segundo (0,07 grau por s: cerca de 0,8% da largura da tela em 10 s).
 const VENTO_DAS_NUVENS = 0.0011;
 
+// Letras do mundo: só maiúsculas e algarismos, que ocupam a célula inteira (sem descendentes), para as fileiras
+// formarem uma superfície contínua. Mesma ordem e significado de MATERIAIS em ascii.js; densidade em fração do glifo '@'.
+const MATERIAIS_MUNDO = [
+  { nome: 'água', glifos: 'ZESXKVUA', densidade: [0.80, 0.90], luz: [0.57, 0.74], forma: 0.8, sorteio: 0.02 },
+  { nome: 'espuma', glifos: 'MWN8B&0@#DRO', densidade: [0.92, 1.00], luz: [0.75, 1.00], forma: 0.8, sorteio: 0.12 },
+  { nome: 'céu', glifos: 'XKHEZ', densidade: [0.80, 0.88], luz: [0.45, 0.85], forma: 0.7, sorteio: 0.12 },
+  { nome: 'nuvem', glifos: 'HDRB8&OQ0#M', densidade: [0.84, 0.98], luz: [0.62, 0.98], forma: 1.0, sorteio: 0.12 },
+  { nome: 'areia molhável', glifos: 'AKXHEZ5S', densidade: [0.80, 0.90], luz: [0.50, 0.92], forma: 0.9, sorteio: 0.24 },
+  { nome: 'areia seca', glifos: 'AKXHEZ5S', densidade: [0.80, 0.90], luz: [0.50, 0.92], forma: 0.9, sorteio: 0.24 },
+  { nome: 'sombra', glifos: 'ZSVEUXA', densidade: [0.72, 0.84], luz: [0.35, 0.60], forma: 0.9, sorteio: 0.14 },
+  { nome: 'rocha', glifos: '#%&BHKRX8/|LT7VAD', densidade: [0.55, 0.93], luz: [0.10, 0.75], forma: 1.3, sorteio: 0.14 },
+  { nome: 'planta', glifos: '&%8S6G93$WMNHB0QD', densidade: [0.60, 0.95], luz: [0.20, 0.80], forma: 1.3, sorteio: 0.16 },
+  { nome: 'objeto', glifos: 'HMNI/\\TLAE', densidade: [0.45, 1.00], luz: [0.25, 0.85], forma: 1.6, sorteio: 0.00 },
+  { nome: 'personagem', glifos: 'HMNWB8#&@', densidade: [0.78, 1.00], luz: [0.25, 0.90], forma: 1.6, sorteio: 0.00 },
+];
+
 const GLSL_COMUM = `#version 300 es
 precision highp float;
 precision highp int;
 uniform vec3 olho;
 uniform vec3 sol;
 uniform float tempo;
+uniform vec2 celulaTexels;
 layout(location = 0) out vec4 oCena;
 layout(location = 1) out vec4 oForma;
 
@@ -46,6 +63,17 @@ float fbm(vec2 p) {
     amplitude *= .5;
   }
   return soma;
+}
+
+float fbm3(vec2 p) {
+  float soma = 0.;
+  float amplitude = .5;
+  for (int i = 0; i < 3; i++) {
+    soma += amplitude * ruido(p);
+    p = p * 2.03 + vec2(17.1, 9.2);
+    amplitude *= .5;
+  }
+  return soma * 1.14;
 }
 
 float luma(vec3 c) {
@@ -101,13 +129,13 @@ void main() {
   if (dot(normal, ate) < 0.) {
     normal = -normal;
   }
-  bool natureza = vMaterial == 7. || vMaterial == 8.;
-  // Rocha e planta: tons próximos entre as faces e transição larga, para a letra não pular entre quadros.
-  float variacao = natureza ? .07 : vMaterial == 10. ? 0. : .12;
+  float variacao = vMaterial == 8. ? .07 : vMaterial == 7. ? .10 : vMaterial == 10. ? 0. : .12;
   vec3 albedo = vCor * (1. + variacao * (h31(normal * 17.3) - .5));
   float luz = dot(normal, sol) + envolver;
-  vec3 corDaSombra = vMaterial == 7. ? vec3(.66, .60, .64) : vMaterial == 8. ? vec3(.66, .70, .62) : vec3(.52, .56, .80);
-  vec3 cor = bandas(albedo, luz, corDaSombra, natureza ? .26 : 0.);
+  // Rocha: planos claros e escuros bem marcados, com a sombra arroxeada. Planta: transição larga.
+  vec3 corDaSombra = vMaterial == 7. ? vec3(.46, .42, .56) : vMaterial == 8. ? vec3(.66, .70, .62) : vMaterial == 10. ? vec3(.62, .62, .78) : vec3(.52, .56, .80);
+  float suavidade = vMaterial == 8. ? .26 : vMaterial == 7. ? .10 : vMaterial == 10. ? .30 : 0.;
+  vec3 cor = bandas(albedo, luz, corDaSombra, suavidade);
   cor = nevoa(cor, distancia);
   emitir(cor, cor, vMaterial);
 }`;
@@ -125,7 +153,7 @@ void main() {
 const GLSL_MAPA = `
 uniform highp sampler2D mapa;
 uniform vec4 mapaInfo;
-uniform vec4 sombras[32];
+uniform vec4 sombras[20];
 uniform int quantidadeDeSombras;
 
 float alturaDoMapa(vec2 p) {
@@ -145,7 +173,10 @@ in vec3 vMundo;
 uniform vec4 pegadas[24];
 
 float umidade(vec2 p, float h, float t) {
-  float u = (1. - smoothstep(.02, .14, h)) * .5;
+  float u = (1. - smoothstep(.03, .16, h)) * .85;
+  if (h > .06) {
+    return u;                                      // a água nunca passa de 4 cm
+  }
   for (int i = 0; i < 8; i++) {
     float atraso = float(i) * .4;
     if (h < nivelDaAgua(p, t - atraso) + .004) {
@@ -161,6 +192,9 @@ float marcaDasPegadas(vec2 p) {
   for (int i = 0; i < 24; i++) {
     vec4 pegada = pegadas[i];
     vec2 d = p - pegada.xy;
+    if (pegada.w >= 6. || dot(d, d) > .25) {
+      continue;                                    // sumiu, ou está longe (a elipse tem 24 cm)
+    }
     float ao_longo = dot(d, vec2(sin(pegada.z), cos(pegada.z)));
     float ao_lado = dot(d, vec2(cos(pegada.z), -sin(pegada.z)));
     float forma = 1. - smoothstep(.7, 1., length(vec2(ao_longo / .24, ao_lado / .10)));
@@ -177,45 +211,55 @@ void main() {
   float distancia = length(olho - vMundo);
   float perto = exp(-distancia * .02);
 
-  // Areia: manchas grandes de tom, ondas finas e a ruga do vento.
-  float variacao = fbm(p * .06);
-  vec3 areia = mix(vec3(.88, .73, .50), vec3(.95, .80, .57), smoothstep(.35, .65, variacao));
-  areia = mix(areia, areia * vec3(1.04, .97, .88), smoothstep(.4, .7, fbm(p * .02 + 11.)));
-  float ruga = sin(dot(p, vec2(.86, .51)) * 3.1 + 5. * fbm(p * .35));
-  areia *= 1. + .045 * smoothstep(.55, .9, ruga) * perto;
-  areia *= 1. + .06 * (ruido(p * 1.7) - .5) * perto;
-  areia *= 1. + .14 * (fbm(p * .045 + 4.) - .5);
-  areia = mix(areia, vec3(.99, .87, .64), smoothstep(40., 200., distancia) * .55);
+  // Areia seca: manchas de dourado, estrias compridas do vento e rugas finas, todas paradas no mundo.
+  vec2 vento = vec2(.86, .51);
+  vec2 contra = vec2(-.51, .86);
+  vec3 areia = mix(vec3(.90, .78, .60), vec3(.96, .85, .67), smoothstep(.30, .70, fbm3(p * .05)));
+  areia = mix(areia, vec3(.94, .76, .50), .55 * smoothstep(.55, .80, fbm3(p * .021 + 11.)));
+  float estria = ruido(vec2(dot(p, vento) * .045, dot(p, contra) * 1.5 + 4. * ruido(p * .25)));
+  float ruga = .5 + .5 * sin(dot(p, contra) * 3.4 + 6. * ruido(p * .3));
+  areia *= 1. + (.09 * smoothstep(.62, .88, estria) - .05 * smoothstep(.40, .15, estria) + .05 * smoothstep(.7, .95, ruga)) * perto;
+  areia *= 1. + .05 * (ruido(p * 2.1) - .5) * perto;
+  areia = mix(areia, vec3(.99, .88, .66), smoothstep(40., 200., distancia) * .5);
 
   // Grama nas dunas e ao pé do penhasco.
   float q = pow((p.x - 26.) / 40., 2.) + pow((p.y - 118.) / 30., 2.);
   float verde = max(smoothstep(.9, 2.2, h), smoothstep(.40, .16, q)) * smoothstep(.2, .5, h);
-  verde *= .55 + .45 * smoothstep(.3, .7, fbm(p * .15));
-  vec3 grama = mix(vec3(.22, .45, .16), vec3(.34, .54, .19), fbm(p * .3));
+  verde *= .55 + .45 * smoothstep(.3, .7, fbm3(p * .15));
+  vec3 grama = mix(vec3(.22, .45, .16), vec3(.34, .54, .19), fbm3(p * .3));
   vec3 albedo = mix(areia, grama, verde);
 
   // Areia molhada onde a espuma passou; a letra usa o tempo em degraus por célula, para não piscar.
   float umidadeAgora = umidade(p, h, tempo);
-  float fase = h21(floor(gl_FragCoord.xy / vec2(4., 6.)));
+  float fase = h21(floor(gl_FragCoord.xy / celulaTexels));
   float tempoEmDegraus = (floor(tempo / .5 + fase) - fase) * .5;
   float umidadeDaLetra = umidade(p, h, tempoEmDegraus);
-  vec3 molhada = vec3(.66, .60, .62);
+  vec3 molhada = vec3(.60, .52, .50);
   vec3 albedoDaLetra = albedo;
   float pegada = marcaDasPegadas(p) * (1. - verde) * step(.04, h);
   albedo *= mix(vec3(1), molhada, umidadeAgora * (1. - verde)) * (1. - .34 * pegada);
   albedoDaLetra *= mix(vec3(1), molhada, umidadeDaLetra * (1. - verde)) * (1. - .34 * pegada);
+  // Logo atrás da espuma, a areia que acabou de ficar descoberta reflete o céu.
+  float brilho = smoothstep(.55, .85, umidadeAgora) * (1. - verde) * .34;
+  float brilhoDaLetra = smoothstep(.55, .85, umidadeDaLetra) * (1. - verde) * .34;
+  albedo = mix(albedo, vec3(.80, .88, .92), brilho);
+  albedoDaLetra = mix(albedoDaLetra, vec3(.80, .88, .92), brilhoDaLetra);
 
   // Sombras projetadas: cápsula do pé até a ponta da sombra.
   vec2 sentido = -normalize(sol.xz);
   float comprimento = length(sol.xz) / sol.y;
   float sombra = 0.;
-  for (int i = 0; i < 32; i++) {
+  for (int i = 0; i < 20; i++) {
     if (i >= quantidadeDeSombras) {
       break;
     }
     vec4 c = sombras[i];
     vec2 eixo = sentido * c.w * comprimento;
     vec2 d = p - c.xy;
+    float alcance = c.z + c.w * comprimento + .15;
+    if (dot(d, d) > alcance * alcance) {
+      continue;
+    }
     float t = clamp(dot(d, eixo) / max(dot(eixo, eixo), 1e-4), 0., 1.);
     float raio = c.z * (1. - .35 * t);
     sombra = max(sombra, 1. - smoothstep(raio - .12, raio + .12, length(d - eixo * t)));
@@ -256,15 +300,23 @@ vec3 corDaAgua(vec2 p, float t, float h, float nivel, float distancia, out float
   float massa = smoothstep(.06, .30, fundoDoMar) * (1. - smoothstep(1.2, 2.6, fundoDoMar)) * (.45 + .55 * smoothstep(.25, .65, ruido(p * .55 + vec2(0., t * .05))));
   float cristas = crista * massa * alcance;
 
-  float fio = 1. - smoothstep(0., .02, prof);
-  float renda = (1. - smoothstep(.015, .13, prof)) * smoothstep(.58, .74, ruido(p * 3.4 + vec2(0., t * .3)));
+  // Faixa de espuma da beira, de 3 a 5 fileiras: densa na areia, picotada do lado do mar, com buracos de renda.
+  float largura = .11 + .16 * ruido(p * vec2(.55, 1.1) + vec2(0., t * .08)) + .03 * ruido(p * 2.3);
+  float x = prof / largura;
+  float fio = 1. - smoothstep(0., .012, prof);
+  float renda = (1. - smoothstep(.55, 1., x)) * mix(1., smoothstep(.30, .60, ruido(p * 5.2 + vec2(t * .15, 0.))), smoothstep(.15, .7, x));
   float aoRedorDasPedras = 0.;
-  for (int i = 0; i < 32; i++) {
+  for (int i = 0; i < 20; i++) {
     if (i >= quantidadeDeSombras) {
       break;
     }
     vec4 c = sombras[i];
-    float dd = length(p - c.xy) - c.z;
+    vec2 d = p - c.xy;
+    float alcance = c.z + .32;
+    if (dot(d, d) > alcance * alcance) {
+      continue;
+    }
+    float dd = length(d) - c.z;
     float anel = 1. - smoothstep(0., .32, dd);
     aoRedorDasPedras = max(aoRedorDasPedras, anel * smoothstep(.55, .72, ruido(p * 3.4 + vec2(t * .25, 0.) + c.xy)) * step(h, -.02));
   }
@@ -284,24 +336,25 @@ void main() {
   float espuma;
   float espumaDaLetra;
   vec3 cor = corDaAgua(p, tempo, h, nivel, distancia, espuma);
-  float fase = h21(floor(gl_FragCoord.xy / vec2(4., 6.)));
+  float fase = h21(floor(gl_FragCoord.xy / celulaTexels));
   float tempoEmDegraus = (floor(tempo / .5 + fase) - fase) * .5;
   vec3 corDaLetra = corDaAgua(p, tempoEmDegraus, h, nivelDaAgua(p, tempoEmDegraus), distancia, espumaDaLetra);
   oCena = vec4(cor, 1);
   oForma = vec4(vec3(luma(corDaLetra)), espumaDaLetra / 15.);
 }`;
 
-// Cúmulos desenhados por direção: base reta e topo de domos que se sobrepõem, com muito azul entre eles.
+// Cúmulos: cada um é uma união suave de bolotas assentadas numa base arredondada, e a luz sai do gradiente dessa massa,
+// sem emendas. Pintar as 17 nuvens por pixel custa caro, e elas só giram em bloco com o céu: o mapa de nuvens é pintado
+// uma vez (FS_NUVENS, azimute de 0 a 2 pi por elevação de 0 a ELEVACAO_DAS_NUVENS, RGB pré-multiplicado) e o céu de cada
+// quadro só o lê.
+const ELEVACAO_DAS_NUVENS = 0.5;
+
 // Cada linha: azimute central, elevação da base, meia-largura e altura, em radianos.
-const FS_CEU = GLSL_COMUM + `
-uniform vec3 direcaoCamera;
-uniform vec3 direitaCamera;
-uniform vec3 cimaCamera;
-uniform vec2 tamanhoCampo;
-uniform float vento;
+const FS_NUVENS = GLSL_COMUM + `
 in vec2 vUV;
 
 const int NUVENS = 17;
+const int BOLOTAS = 12;
 const vec4 CUMULOS[NUVENS] = vec4[NUVENS](
   vec4(.30, .020, .30, .20),
   vec4(-.62, .150, .20, .11),
@@ -326,6 +379,84 @@ float sorteioDoCumulo(int i, float k) {
   return h21(vec2(float(i) * 3.7 + k, k * 5.3 + 1.3));
 }
 
+float uniaoSuave(float a, float b, float k) {
+  float h = max(k - abs(a - b), 0.) / k;
+  return min(a, b) - h * h * k * .25;
+}
+
+// Distância assinada à massa do cúmulo i; q é o ponto em radianos a partir do centro da base. Cada bolota é achatada
+// embaixo, então a base é arredondada e quase reta, e o topo é de bolotas de tamanhos diferentes.
+float massa(vec2 q, vec4 c, int i) {
+  float d = 9.;
+  for (int j = 0; j < BOLOTAS; j++) {
+    float u = float(j) / float(BOLOTAS - 1) * 2. - 1.;
+    float cx = u * c.z * .82 + (sorteioDoCumulo(i, float(j)) - .5) * c.z * .25;
+    float perfil = 1. - pow(abs(u), 1.8) * .62;
+    float raio = c.w * (.34 + .56 * sorteioDoCumulo(i, float(j) + 9.)) * perfil + c.w * .05;
+    vec2 e = q - vec2(cx, raio * .62);
+    e.y /= e.y < 0. ? .62 : 1.;
+    d = uniaoSuave(d, length(e) - raio, c.w * .16);
+  }
+  return d;
+}
+
+void main() {
+  float azimute = vUV.x * PI;
+  float elevacao = (.5 - vUV.y * .5) * ${ELEVACAO_DAS_NUVENS};
+  float melhor = 9.;
+  int quem = 0;
+  vec2 ponto = vec2(0);
+  for (int i = 0; i < NUVENS; i++) {
+    vec4 c = CUMULOS[i];
+    float da = mod(azimute - c.x + PI, 2. * PI) - PI;
+    vec2 q = vec2(da * cos(c.y + .5 * c.w), elevacao - c.y);
+    if (abs(q.x) > c.z * 1.1 + .05 || q.y < -.03 || q.y > c.w * 1.4) {
+      continue;
+    }
+    float d = massa(q, CUMULOS[i], i);
+    if (d < melhor) {
+      melhor = d;
+      quem = i;
+      ponto = q;
+    }
+  }
+  if (melhor > .02) {
+    oCena = vec4(0);
+    return;
+  }
+
+  vec4 c = CUMULOS[quem];
+  float borda = (fbm(ponto * 70.) - .5) * .010;
+  float densidade = 1. - smoothstep(-.002, .004, melhor + borda);
+  float e = .0025;
+  vec2 gradiente = vec2(massa(ponto + vec2(e, 0), c, quem) - massa(ponto - vec2(e, 0), c, quem),
+                        massa(ponto + vec2(0, e), c, quem) - massa(ponto - vec2(0, e), c, quem));
+  vec2 normal = gradiente / (length(gradiente) + 1e-5);
+
+  // Topo claro e cheio, base azulada, calor do lado do sol.
+  vec2 luzDoSol = normalize(vec2(.55, .85));
+  float lado = dot(normal, luzDoSol) * .5 + .5;
+  float altura = clamp(ponto.y / c.w, 0., 1.);
+  float fundo = clamp(-melhor / (.35 * c.w), 0., 1.);
+  float claridade = smoothstep(.12, .85, altura * .62 + lado * .42 + fundo * .12);
+  vec3 azulDaBase = vec3(.58, .70, .90);
+  vec3 sombraMeia = vec3(.80, .87, .98);
+  vec3 branco = vec3(.99, .995, 1.);
+  vec3 corDaNuvem = claridade < .5 ? mix(azulDaBase, sombraMeia, claridade * 2.) : mix(sombraMeia, branco, claridade * 2. - 1.);
+  corDaNuvem = mix(corDaNuvem, vec3(1., 1., .95), smoothstep(.75, 1., lado) * altura * .6);
+  corDaNuvem *= 1. - .05 * fbm(ponto * 160.);
+  oCena = vec4(corDaNuvem * densidade, densidade);
+}`;
+
+const FS_CEU = GLSL_COMUM + `
+uniform vec3 direcaoCamera;
+uniform vec3 direitaCamera;
+uniform vec3 cimaCamera;
+uniform vec2 tamanhoCampo;
+uniform float vento;
+uniform sampler2D nuvens;
+in vec2 vUV;
+
 void main() {
   vec3 direcao = normalize(direcaoCamera + vUV.x * tamanhoCampo.x * direitaCamera + vUV.y * tamanhoCampo.y * cimaCamera);
   float giro = vento * tempo;
@@ -333,54 +464,12 @@ void main() {
   float elevacao = asin(clamp(direcao.y, -1., 1.));
   float azimute = atan(direcao.x, direcao.z);
 
-  vec3 zenite = vec3(.14, .62, .99);
-  vec3 horizonte = vec3(.50, .82, .99);
+  vec3 zenite = vec3(.12, .60, .99);
+  vec3 horizonte = vec3(.50, .84, .99);
   vec3 ceu = mix(horizonte, zenite, smoothstep(.0, .42, direcao.y));
-
-  float melhor = 9.;
-  vec2 normal = vec2(0, 1);
-  vec4 nuvem = vec4(0);
-  float rotulo = 0.;
-  for (int i = 0; i < NUVENS; i++) {
-    vec4 c = CUMULOS[i];
-    float da = mod(azimute - c.x + PI, 2. * PI) - PI;
-    float x = da * cos(c.y + .5 * c.w);
-    float y = elevacao - c.y;
-    if (abs(x) > c.z + .05 || y < -.03 || y > c.w * 1.3) {
-      continue;
-    }
-    for (int j = 0; j < 6; j++) {
-      float u = float(j) / 5. * 2. - 1.;
-      float cx = u * c.z * .80 + (sorteioDoCumulo(i, float(j)) - .5) * c.z * .22;
-      float perfil = 1. - pow(abs(u), 1.7) * .72;
-      float raio = c.w * (.58 + .42 * sorteioDoCumulo(i, float(j) + 9.)) * perfil + c.w * .06;
-      vec2 d = vec2(x - cx, y);
-      float distancia = length(d) - raio;
-      if (distancia < melhor) {
-        melhor = distancia;
-        normal = d / (length(d) + 1e-4);
-        nuvem = vec4(x, y, c.w, 1);
-      }
-    }
-  }
-
-  float borda = (fbm(vec2(azimute * 70., elevacao * 70.)) - .5) * .012;
-  float densidade = (1. - smoothstep(-.002, .004, melhor + borda)) * nuvem.w;
-  densidade *= smoothstep(0., .004, nuvem.y + .003 * (ruido(vec2(nuvem.x * 50., 3.)) - .5));
-
-  // Topo branco, base azulada, brilho quente do lado do sol.
-  vec2 luzDoSol = normalize(vec2(.55, .85));
-  float lado = clamp(dot(normal, luzDoSol) * .5 + .5, 0., 1.);
-  float altura = clamp(nuvem.y / (.55 * max(nuvem.z, .01)), 0., 1.);
-  vec3 azulDaBase = vec3(.60, .72, .91);
-  vec3 branco = vec3(.97, .985, 1.);
-  vec3 quente = vec3(1., 1., .96);
-  vec3 corDaNuvem = mix(azulDaBase, branco, smoothstep(0., 1., altura * (.50 + .50 * lado) + .12 * lado));
-  corDaNuvem = mix(corDaNuvem, quente, smoothstep(.72, 1., lado) * altura * .7);
-  corDaNuvem *= 1. - .05 * fbm(vec2(azimute * 40., elevacao * 40.));
-
-  vec3 cor = mix(ceu, corDaNuvem, densidade);
-  emitir(cor, cor, densidade > .5 ? 3. : 2.);
+  vec4 nuvem = elevacao < ${ELEVACAO_DAS_NUVENS} ? texture(nuvens, vec2(azimute / (2. * PI) + .5, elevacao / ${ELEVACAO_DAS_NUVENS})) : vec4(0);
+  vec3 cor = ceu * (1. - nuvem.a) + nuvem.rgb;
+  emitir(cor, cor, nuvem.a > .5 ? 3. : 2.);
 }`;
 
 const VS_CEU = `#version 300 es

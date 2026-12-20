@@ -4,7 +4,7 @@
 
 // ---------- estado: personagem, câmera, entrada ----------
 const J = { x: 0, z: 0, vx: 0, vz: 0, rumo: 0, fase: 0, anda: 0, corre: 0, tempo: 0, distanciaDoPasso: 0, lado: 1 };
-const CAMERA = { yaw: 0, el: 15 * GRAUS, zoom: 1, alvoYaw: 0, alvoEl: 15 * GRAUS, alvoZoom: 1, distanciaLivre: 99, campo: 48 * GRAUS };
+const CAMERA = { yaw: 0, el: 15 * GRAUS, zoom: 1, sobe: 0, alvoYaw: 0, alvoEl: 15 * GRAUS, alvoZoom: 1, distanciaLivre: 99, campo: 48 * GRAUS };
 const ENTRADA = { teclas: new Set(), joystick: { x: 0, y: 0 }, correr: false, moveu: false, toque: false, dedoDoJoystick: null, arrasto: null };
 const VELOCIDADE = { anda: 1.9, corre: 3.4 };
 const CICLO_DO_PASSO = { anda: 0.75, corre: 0.52 };
@@ -15,20 +15,14 @@ const TECLAS = {
 const PEGADAS = [];
 const MAXIMO_DE_PEGADAS = 24;
 const VIDA_DA_PEGADA = 6;
+const MAXIMO_DE_SOMBRAS = 20;
 
-// Distância assinada ao espaço livre: negativa onde o personagem não pode estar.
+// Distância assinada ao espaço livre: negativa onde o personagem não pode estar. Rocha, penhasco, árvore e barco
+// entram pela malha que é desenhada (ver SOLIDOS).
 function sdfLivre(x, z) {
   let d = Math.min(x - LIMITE.x0, LIMITE.x1 - x, z - LIMITE.z0, LIMITE.z1 - z);
   d = Math.min(d, (altura(x, z) - TORNOZELO) / 0.07);
-  for (const obstaculo of OBSTACULOS) {
-    const dx = x - obstaculo.x;
-    if (dx > 4 || dx < -4) {
-      continue;
-    }
-    d = Math.min(d, Math.hypot(dx, z - obstaculo.z) - obstaculo.raio);
-  }
-  const noPenhasco = Math.hypot((x - PENHASCO.x) / (PENHASCO.rx + 1.4), (z - PENHASCO.z) / (PENHASCO.rz + 1.4));
-  return Math.min(d, (noPenhasco - 1) * 9);
+  return Math.min(d, distanciaAoSolido(x, z) - CORPO.raio);
 }
 
 function gradienteDoSdf(x, z) {
@@ -101,7 +95,7 @@ function passo(dt) {
   if (v > 0.15) {
     let diferenca = Math.atan2(J.vx, J.vz) - J.rumo;
     diferenca = Math.atan2(Math.sin(diferenca), Math.cos(diferenca));
-    J.rumo += diferenca * (1 - Math.exp(-dt * 9));
+    J.rumo += limitar(diferenca * (1 - Math.exp(-dt * 9)), -0.12, 0.12);   // numa quina o rumo da parede muda de lado: sem chicote
   }
   J.anda += (limitar(v / VELOCIDADE.anda, 0, 1.8) - J.anda) * (1 - Math.exp(-dt * 10));
   J.corre += ((v > VELOCIDADE.anda * 1.25 ? 1 : 0) - J.corre) * (1 - Math.exp(-dt * 8));
@@ -191,61 +185,64 @@ function poseDoPersonagem(partes) {
 }
 
 // ---------- câmera ----------
-// Anda do personagem à câmera e devolve a distância livre: para antes do primeiro obstáculo.
-function distanciaLivreDaCamera(distancia) {
+const CAMERA_MINIMA = 1.8;                       // abaixo disto o personagem some, em vez de ocupar a tela
+
+// Anda do personagem à câmera e devolve a distância livre: a maior em que o raio não cruza a malha
+// e a própria câmera fica a 30 cm dela.
+function distanciaLivreDaCamera(distancia, elevacao = elevacaoDaCamera()) {
   const alvo = alvoDaCamera();
-  const direcao = direcaoDaCamera();
+  const direcao = direcaoDaCamera(elevacao);
+  let livre = 0.3;
   for (let t = 0.3; t <= distancia; t += 0.15) {
     const x = alvo[0] + direcao[0] * t;
     const y = alvo[1] + direcao[1] * t;
     const z = alvo[2] + direcao[2] * t;
-    if (cameraBate(x, y, z)) {
-      return Math.max(0.7, t - 0.4);
+    if (raioBate(x, y, z)) {
+      break;
+    }
+    if (!cameraBate(x, y, z)) {
+      livre = t;
     }
   }
-  return distancia;
+  return livre === 0.3 ? CAMERA_MINIMA : Math.max(CAMERA_MINIMA, livre);
+}
+
+function raioBate(x, y, z) {
+  return y < Math.max(altura(x, z), 0.05) + 0.1 || solidoNaCamera(x, y, z, false);
 }
 
 function cameraBate(x, y, z) {
-  if (y < Math.max(altura(x, z), 0.05) + 0.5 || y < 0.6) {
-    return true;
-  }
-  for (const pedra of PEDRAS) {
-    if (Math.abs(pedra.x - x) > pedra.r + 1 || Math.abs(pedra.z - z) > pedra.r + 1) {
-      continue;
+  return y < Math.max(altura(x, z), 0.05) + 0.5 || y < 0.6 || solidoNaCamera(x, y, z, true);
+}
+
+// Se algo ficaria entre a câmera e o personagem, a câmera sobe por cima dele em vez de colar nas costas.
+function subidaDaCamera(pedida) {
+  let melhor = { extra: 0, livre: 0 };
+  for (let extra = 0; CAMERA.el + extra <= 85 * GRAUS; extra += 3 * GRAUS) {
+    const livre = distanciaLivreDaCamera(pedida, CAMERA.el + extra);
+    if (livre >= pedida * 0.85) {
+      return extra;
     }
-    const dentro = Math.hypot(pedra.x - x, pedra.z - z) < pedra.r * 0.95 + 0.15;
-    if (dentro && y < altura(pedra.x, pedra.z) + pedra.h + 0.4) {
-      return true;
-    }
-  }
-  for (const arvore of ARVORES) {
-    const e = arvore.escala;
-    if (Math.abs(arvore.x - x) > 3 * e + 1 || Math.abs(arvore.z - z) > 3 * e + 1) {
-      continue;
-    }
-    const noChao = altura(arvore.x, arvore.z);
-    const copa = arvore.tipo === 'arvore';
-    const alcance = (copa ? 2.3 : 1.2) * e + 0.3;
-    const baixo = noChao + (copa ? 1.5 * e : 0);
-    const alto = noChao + (copa ? 4.9 * e : 1.0 * e) + 0.3;
-    if (Math.hypot(arvore.x - x, arvore.z - z) < alcance && y > baixo && y < alto) {
-      return true;
+    if (livre > melhor.livre) {
+      melhor = { extra, livre };
     }
   }
-  const noPenhasco = Math.hypot((x - PENHASCO.x) / (PENHASCO.rx + 0.8), (z - PENHASCO.z) / (PENHASCO.rz + 0.8));
-  return noPenhasco < 1 && y < PENHASCO.altura + 3;
+  return melhor.extra;
 }
 
 function alvoDaCamera() {
   return [J.x, Math.max(altura(J.x, J.z), TORNOZELO) + 1.3, J.z];
 }
 
-function direcaoDaCamera() {
+function elevacaoDaCamera() {
+  return CAMERA.el + CAMERA.sobe;
+}
+
+function direcaoDaCamera(elevacao = elevacaoDaCamera()) {
   const sy = Math.sin(CAMERA.yaw);
   const cy = Math.cos(CAMERA.yaw);
-  const se = Math.sin(CAMERA.el);
-  const ce = Math.cos(CAMERA.el);
+  const se = Math.sin(elevacao);
+  const ce = Math.cos(elevacao);
   return [-sy * ce, se, -cy * ce];
 }
 
@@ -253,10 +250,12 @@ function distanciaDaCamera(campo) {
   return 6.3 / Math.tan(campo / 2) * CAMERA.zoom;      // personagem com cerca de 15% da altura da tela
 }
 
-// Encurta rápido ao bater e volta devagar (2,5 por s).
+// Sobe para escapar do obstáculo e, se não houver saída, encurta rápido; volta devagar (2,5 por s).
 function encurtarCameraAteObstaculo(dt) {
   const pedida = distanciaDaCamera(CAMERA.campo);
-  const livre = distanciaLivreDaCamera(pedida);
+  const sobe = subidaDaCamera(pedida);
+  CAMERA.sobe += (sobe - CAMERA.sobe) * (1 - Math.exp(-dt * (sobe > CAMERA.sobe ? 12 : 2)));
+  const livre = distanciaLivreDaCamera(pedida, CAMERA.el + sobe);
   const velocidade = livre < CAMERA.distanciaLivre ? 40 : 2.5;
   CAMERA.distanciaLivre += (livre - CAMERA.distanciaLivre) * (1 - Math.exp(-dt * velocidade));
   CAMERA.distanciaLivre = Math.min(CAMERA.distanciaLivre, pedida);
@@ -268,7 +267,7 @@ function camera(aspecto, campo) {
   const olho = alvo.map((valor, i) => valor + direcao[i] * CAMERA.distanciaLivre);
   olho[1] = Math.max(olho[1], altura(olho[0], olho[2]) + 0.6, 0.65);
   // O olhar fica 10 graus abaixo da elevação da câmera: põe o horizonte em 40% da altura.
-  const inclinacao = CAMERA.el - 10 * GRAUS;
+  const inclinacao = elevacaoDaCamera() - 10 * GRAUS;
   const frente = [Math.sin(CAMERA.yaw) * Math.cos(inclinacao), -Math.sin(inclinacao), Math.cos(CAMERA.yaw) * Math.cos(inclinacao)];
   const vista = olhar(olho, [olho[0] + frente[0], olho[1] + frente[1], olho[2] + frente[2]]);
   const projecao = perspectiva(campo, aspecto, 0.3, 6000);
@@ -276,53 +275,55 @@ function camera(aspecto, campo) {
   return { olho, vista, projecao };
 }
 
-// ---------- tamanho da célula conforme o desempenho ----------
-const ALTURAS_DE_CELULA = [6, 8, 10];
-const LIMITE_DO_QUADRO_MS = 33;
-const JANELA_DE_QUADROS = 90;
+// ---------- qualidade conforme o desempenho ----------
+// Do melhor ao mais leve: altura da célula em pixels CSS e fração da resolução da cena (a escala 0,5 custa um quarto
+// dos pixels e quase não muda o desenho: cada zona de 2 x 3 de uma célula continua lendo um texel).
+const NIVEIS_DE_QUALIDADE = [{ altura: 6, escala: 1 }, { altura: 6, escala: 0.5 }, { altura: 8, escala: 0.5 }, { altura: 10, escala: 0.5 }];
+const LIMITE_DO_QUADRO_MS = 40;                  // abaixo de 25 quadros por segundo; um aparelho travado em 30 não é lento
 const TEMPO_LENTO_MS = 2000;
-const PAUSA_MAXIMA_MS = 500;
+const PAUSA_MS = 3000;
+const QUADROS_IGNORADOS = 2;                     // depois de uma troca, o primeiro quadro paga a realocação
 
-// Se a média dos últimos 90 quadros passar de 33 ms por 2 s seguidos, pede a próxima altura de célula.
-class ControleDeCelula {
-  constructor(alturaInicial) {
-    this.altura = alturaInicial;
-    this.intervalos = [];
-    this.lentoDesde = null;
+// Se a média dos quadros dos últimos 2 s passar de 40 ms, pede o próximo nível. Aba escondida não é lentidão:
+// quem escuta `visibilitychange` chama `recomecar`.
+class ControleDeQualidade {
+  constructor(nivel = 0) {
+    this.nivel = nivel;
+    this.recomecar();
+  }
+
+  get qualidade() {
+    return NIVEIS_DE_QUALIDADE[this.nivel];
   }
 
   recomecar() {
-    this.intervalos = [];
-    this.lentoDesde = null;
+    this.amostras = [];
+    this.inicio = null;
+    this.ignorar = QUADROS_IGNORADOS;
   }
 
-  // Devolve a nova altura quando é hora de subir; senão, null.
+  // Devolve o novo nível quando é hora de baixar; senão, null.
   registrar(intervaloMs, agoraMs) {
-    if (intervaloMs > PAUSA_MAXIMA_MS) {
-      // Aba escondida ou página travada: não conta como lentidão do desenho.
+    if (intervaloMs > PAUSA_MS) {                  // parada de segundos (aba em segundo plano, depurador), não lentidão
       this.recomecar();
       return null;
     }
-    this.intervalos.push(intervaloMs);
-    if (this.intervalos.length > JANELA_DE_QUADROS) {
-      this.intervalos.shift();
-    }
-    const media = this.intervalos.reduce((soma, valor) => soma + valor, 0) / this.intervalos.length;
-    if (this.intervalos.length < JANELA_DE_QUADROS || media <= LIMITE_DO_QUADRO_MS) {
-      this.lentoDesde = null;
+    if (this.ignorar > 0) {
+      this.ignorar--;
       return null;
     }
-    this.lentoDesde ??= agoraMs;
-    if (agoraMs - this.lentoDesde < TEMPO_LENTO_MS) {
+    this.inicio ??= agoraMs;
+    this.amostras.push([agoraMs, intervaloMs]);
+    while (agoraMs - this.amostras[0][0] > TEMPO_LENTO_MS) {
+      this.amostras.shift();
+    }
+    const media = this.amostras.reduce((soma, [, intervalo]) => soma + intervalo, 0) / this.amostras.length;
+    if (agoraMs - this.inicio < TEMPO_LENTO_MS || media <= LIMITE_DO_QUADRO_MS || this.nivel === NIVEIS_DE_QUALIDADE.length - 1) {
       return null;
     }
+    this.nivel++;
     this.recomecar();
-    const proxima = ALTURAS_DE_CELULA.find(candidata => candidata > this.altura);
-    if (!proxima) {
-      return null;
-    }
-    this.altura = proxima;
-    return proxima;
+    return this.nivel;
   }
 }
 
@@ -339,8 +340,9 @@ async function iniciar() {
     chao: compilarPrograma(gl, VS_CHAO, FS_CHAO),
     agua: compilarPrograma(gl, VS_CHAO, FS_AGUA),
     ceu: compilarPrograma(gl, VS_CEU, FS_CEU),
+    nuvens: compilarPrograma(gl, VS_CEU, FS_NUVENS),
   };
-  const estatico = construirEstatico().enviar(gl);
+  const estatico = ESTATICO.enviar(gl);
   const partes = {};
   for (const [nome, malha] of Object.entries(construirPersonagem())) {
     partes[nome] = malha.enviar(gl);
@@ -352,16 +354,19 @@ async function iniciar() {
   const chao = criarChao(gl);
   const agua = criarAgua(gl);
   const vaoVazio = gl.createVertexArray();
+  const texturaDasNuvens = pintarNuvens(gl, programas.nuvens, vaoVazio);
 
-  const ascii = new Ascii(gl, 1);
+  const ascii = new Ascii(gl, 1, { materiais: MATERIAIS_MUNDO, esticar: true, brilhoFundo: 0.5, saturacao: 1.0, divisaoExata: true });
   ascii.cobrirTela = true;
-  const controleDeCelula = new ControleDeCelula(Number(parametros.get('celula') ?? ALTURAS_DE_CELULA[0]));
+  const nivelInicial = Math.max(0, NIVEIS_DE_QUALIDADE.findIndex(n => n.altura >= Number(parametros.get('celula') ?? 0)));
+  const controle = new ControleDeQualidade(nivelInicial);
   let cena;
   let forma;
   let framebuffer;
   let profundidade;
   let larguraDaCena = 0;
   let alturaDaCena = 0;
+  let texelsPorCelula = [4, 6];
   let campo = 48 * GRAUS;
   let dpr = 1;
 
@@ -371,7 +376,7 @@ async function iniciar() {
     tela.height = Math.round(innerHeight * dpr);
     tela.style.width = `${innerWidth}px`;
     tela.style.height = `${innerHeight}px`;
-    ascii.alturaCelulaFixa = Math.round(controleDeCelula.altura * dpr);
+    ascii.alturaCelulaFixa = Math.round(controle.qualidade.altura * dpr);
     ascii.ajustar(tela.width, tela.height, dpr);
     if (framebuffer) {
       gl.deleteTexture(cena.textura);
@@ -379,9 +384,10 @@ async function iniciar() {
       gl.deleteFramebuffer(framebuffer);
       gl.deleteRenderbuffer(profundidade);
     }
-    // Uma amostra por texel: 4 x 6 texels por célula, sem filtrar.
-    larguraDaCena = ascii.colunas * 4;
-    alturaDaCena = ascii.linhas * 6;
+    // Uma amostra por texel: 4 x 6 texels por célula (2 x 3 na escala 0,5), sem filtrar.
+    texelsPorCelula = [4 * controle.qualidade.escala, 6 * controle.qualidade.escala];
+    larguraDaCena = ascii.colunas * texelsPorCelula[0];
+    alturaDaCena = ascii.linhas * texelsPorCelula[1];
     cena = alvoDeCor(gl, larguraDaCena, alturaDaCena);
     forma = alvoDeCor(gl, larguraDaCena, alturaDaCena);
     profundidade = gl.createRenderbuffer();
@@ -402,7 +408,7 @@ async function iniciar() {
   addEventListener('resize', ajustar);
   CAMERA.distanciaLivre = distanciaLivreDaCamera(distanciaDaCamera(campo));
 
-  const sombras = new Float32Array(32 * 4);
+  const sombras = new Float32Array(MAXIMO_DE_SOMBRAS * 4);
   const pegadasNaGpu = new Float32Array(MAXIMO_DE_PEGADAS * 4);
 
   // Quem projeta sombra: o personagem e as rochas e árvores mais próximas.
@@ -416,7 +422,7 @@ async function iniciar() {
       lista.push({ x: arvore.x, z: arvore.z, r: (copa ? 0.8 : 0.7) * arvore.escala, h: (copa ? 3.2 : 0.9) * arvore.escala });
     }
     lista.sort((a, b) => Math.hypot(a.x - J.x, a.z - J.z) - Math.hypot(b.x - J.x, b.z - J.z));
-    const quantidade = Math.min(32, lista.length);
+    const quantidade = Math.min(MAXIMO_DE_SOMBRAS, lista.length);
     for (let i = 0; i < quantidade; i++) {
       sombras.set([lista[i].x, lista[i].z, lista[i].r, lista[i].h], i * 4);
     }
@@ -448,6 +454,7 @@ async function iniciar() {
       gl.uniform3fv(programa.local('olho'), olho);
       gl.uniform3fv(programa.local('sol'), SOL);
       gl.uniform1f(programa.local('tempo'), agora);
+      gl.uniform2fv(programa.local('celulaTexels'), texelsPorCelula);
     };
     const ligarMapa = programa => {
       gl.activeTexture(gl.TEXTURE0);
@@ -458,21 +465,19 @@ async function iniciar() {
       gl.uniform1i(programa.local('quantidadeDeSombras'), quantidadeDeSombras);
     };
 
-    // Céu: tela cheia, por direção.
-    gl.disable(gl.DEPTH_TEST);
-    gl.disable(gl.CULL_FACE);
-    let programa = programas.ceu;
-    programa.usar();
-    comuns(programa);
-    gl.uniform3fv(programa.local('direcaoCamera'), vista.frente);
-    gl.uniform3fv(programa.local('direitaCamera'), vista.lado);
-    gl.uniform3fv(programa.local('cimaCamera'), vista.cima);
-    gl.uniform2f(programa.local('tamanhoCampo'), Math.tan(campo / 2) * aspecto, Math.tan(campo / 2));
-    gl.uniform1f(programa.local('vento'), VENTO_DAS_NUVENS);
-    gl.bindVertexArray(vaoVazio);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
+    gl.disable(gl.CULL_FACE);
+    let programa;
+
+    // A água vai antes do chão: onde ela cobre, o chão falha no teste de profundidade e o fragmento caro não roda.
+    programa = programas.agua;
+    programa.usar();
+    comuns(programa);
+    ligarMapa(programa);
+    gl.uniformMatrix4fv(programa.local('vp'), false, vp);
+    gl.bindVertexArray(agua.vao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
     programa = programas.chao;
     programa.usar();
@@ -492,19 +497,27 @@ async function iniciar() {
     gl.bindVertexArray(estatico.vao);
     gl.drawArrays(gl.TRIANGLES, 0, estatico.quantidade);
     gl.uniform1f(programa.local('envolver'), 0.55);                // o personagem leva luz ao redor, para as costas não ficarem na sombra
-    for (const { malha, matriz } of poseDoPersonagem(partes)) {
+    for (const { malha, matriz } of CAMERA.distanciaLivre > CAMERA_MINIMA + 0.1 ? poseDoPersonagem(partes) : []) {
       gl.uniformMatrix4fv(programa.local('modelo'), false, matriz);
       gl.bindVertexArray(malha.vao);
       gl.drawArrays(gl.TRIANGLES, 0, malha.quantidade);
     }
 
-    programa = programas.agua;
+    // Céu por último, só onde nada foi desenhado (profundidade 1): o fragmento caro não roda sob o chão e o mar.
+    gl.depthFunc(gl.LEQUAL);
+    programa = programas.ceu;
     programa.usar();
     comuns(programa);
-    ligarMapa(programa);
-    gl.uniformMatrix4fv(programa.local('vp'), false, vp);
-    gl.bindVertexArray(agua.vao);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texturaDasNuvens);
+    gl.uniform1i(programa.local('nuvens'), 0);
+    gl.uniform3fv(programa.local('direcaoCamera'), vista.frente);
+    gl.uniform3fv(programa.local('direitaCamera'), vista.lado);
+    gl.uniform3fv(programa.local('cimaCamera'), vista.cima);
+    gl.uniform2f(programa.local('tamanhoCampo'), Math.tan(campo / 2) * aspecto, Math.tan(campo / 2));
+    gl.uniform1f(programa.local('vento'), VENTO_DAS_NUVENS);
+    gl.bindVertexArray(vaoVazio);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
     gl.disable(gl.DEPTH_TEST);
     ascii.desenhar(cena, forma);
@@ -518,7 +531,7 @@ async function iniciar() {
   textoDaDica.hidden = false;
 
   // O laço usa passo fixo de 1/60 s e desenha a cada quadro. `pausado` e `relogio` servem aos testes.
-  const mundo = { gl, ascii, quadro, passo, controleDeCelula, pausado: false, relogio: 0, quadros: 0, tempos: [] };
+  const mundo = { gl, ascii, quadro, passo, controle, pausado: false, relogio: 0, quadros: 0, tempos: [] };
   Object.defineProperties(mundo, {
     cena: { get: () => cena },
     forma: { get: () => forma },
@@ -527,9 +540,14 @@ async function iniciar() {
     altura: { get: () => alturaDaCena },
     campo: { get: () => campo },
     dpr: { get: () => dpr },
+    texels: { get: () => texelsPorCelula },
   });
   let ultimo = null;
   let acumulado = 0;
+  document.addEventListener('visibilitychange', () => {
+    ultimo = null;                                 // a aba escondida não conta como quadro lento
+    controle.recomecar();
+  });
   function laco(agora) {
     // O primeiro quadro pode ter hora anterior ao fim da preparação: sem isso, o tempo começa negativo e o mundo congela.
     const intervalo = ultimo === null ? 0 : Math.max(0, agora - ultimo);
@@ -551,13 +569,36 @@ async function iniciar() {
     if (mundo.tempos.length > 240) {
       mundo.tempos.shift();
     }
-    if (controleDeCelula.registrar(intervalo, agora)) {
+    if (controle.registrar(intervalo, agora)) {
       ajustar();
     }
     requestAnimationFrame(laco);
   }
   requestAnimationFrame(laco);
   return mundo;
+}
+
+// Pinta o mapa de nuvens uma vez: azimute de 0 a 2 pi na horizontal, elevação de 0 a ELEVACAO_DAS_NUVENS na vertical.
+function pintarNuvens(gl, programa, vaoVazio) {
+  const largura = Math.min(4096, gl.getParameter(gl.MAX_TEXTURE_SIZE));
+  const altura = largura / 8;
+  const textura = criarTextura(gl, gl.LINEAR, gl.REPEAT);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, largura, altura, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  const framebuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, textura, 0);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+  gl.viewport(0, 0, largura, altura);
+  gl.disable(gl.DEPTH_TEST);
+  programa.usar();
+  gl.uniform3fv(programa.local('olho'), [0, 0, 0]);
+  gl.uniform3fv(programa.local('sol'), SOL);
+  gl.uniform1f(programa.local('tempo'), 0);
+  gl.uniform2fv(programa.local('celulaTexels'), [4, 6]);
+  gl.bindVertexArray(vaoVazio);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.deleteFramebuffer(framebuffer);
+  return textura;
 }
 
 function alvoDeCor(gl, largura, altura) {

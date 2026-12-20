@@ -172,7 +172,7 @@ const PEDRAS = [
   { x: 42, z: 100, r: 1.3, h: 1.1, s: 25, cor: 0 },
   { x: 47, z: 97, r: 0.9, h: 0.8, s: 26, cor: 1 },
   { x: 21, z: 100.5, r: 0.8, h: 0.7, s: 27, cor: 0 },
-  { x: -20, z: 8, r: 0.9, h: 0.7, s: 28, cor: 1 },
+  { x: -20, z: 8, r: 1.0, h: 1.3, s: 28, cor: 1 },
   { x: -3.2, z: 4, r: 0.35, h: 0.3, s: 29, cor: 0 },
   { x: 1.5, z: 12, r: 0.3, h: 0.25, s: 30, cor: 1 },
   { x: 14, z: 14, r: 0.35, h: 0.3, s: 31, cor: 0 },
@@ -277,13 +277,6 @@ const ARVORES = (() => {
   return lista;
 })();
 
-// Obstáculos: um só cálculo para a colisão do personagem (círculos).
-const OBSTACULOS = [
-  ...PEDRAS.filter(p => p.r >= 0.8).map(p => ({ x: p.x, z: p.z, raio: p.r * 0.9 + 0.8 })),
-  ...ARVORES.filter(a => a.tipo === 'arvore').map(a => ({ x: a.x, z: a.z, raio: 0.35 * a.escala + 0.3 })),
-  ...ARVORES.filter(a => a.tipo === 'moita').map(a => ({ x: a.x, z: a.z, raio: 0.55 * a.escala + 0.3 })),
-];
-
 // ---------- malhas ----------
 const MATERIAL = { agua: 0, espuma: 1, ceu: 2, nuvem: 3, areiaMolhada: 4, areia: 5, sombra: 6, rocha: 7, planta: 8, objeto: 9, personagem: 10 };
 
@@ -330,15 +323,15 @@ class Malha {
     this.quadrilatero(...base, cor, material);
   }
 
-  // Cilindro ou cone de `lados` lados, com tampa em cima.
-  cilindro(cx, cy, cz, raioBase, raioTopo, altura, lados, cor, material, giro = 0) {
+  // Cilindro ou cone de `lados` lados, com tampa em cima. `achatado` multiplica o raio em z (peito, quadril).
+  cilindro(cx, cy, cz, raioBase, raioTopo, altura, lados, cor, material, giro = 0, achatado = 1) {
     for (let i = 0; i < lados; i++) {
       const a0 = giro + i / lados * 2 * Math.PI;
       const a1 = giro + (i + 1) / lados * 2 * Math.PI;
-      const A = [cx + Math.cos(a0) * raioBase, cy, cz + Math.sin(a0) * raioBase];
-      const B = [cx + Math.cos(a1) * raioBase, cy, cz + Math.sin(a1) * raioBase];
-      const C = [cx + Math.cos(a1) * raioTopo, cy + altura, cz + Math.sin(a1) * raioTopo];
-      const D = [cx + Math.cos(a0) * raioTopo, cy + altura, cz + Math.sin(a0) * raioTopo];
+      const A = [cx + Math.cos(a0) * raioBase, cy, cz + Math.sin(a0) * raioBase * achatado];
+      const B = [cx + Math.cos(a1) * raioBase, cy, cz + Math.sin(a1) * raioBase * achatado];
+      const C = [cx + Math.cos(a1) * raioTopo, cy + altura, cz + Math.sin(a1) * raioTopo * achatado];
+      const D = [cx + Math.cos(a0) * raioTopo, cy + altura, cz + Math.sin(a0) * raioTopo * achatado];
       this.quadrilatero(A, B, C, D, cor, material);
       this.triangulo([cx, cy + altura, cz], D, C, cor, material);
     }
@@ -443,21 +436,25 @@ function construirEstatico() {
   return malha;
 }
 
+// Poucos planos grandes e irregulares: lados claros e escuros bem marcados, como nas rochas da referência.
+// As grandes têm um plano de topo, mas inclinado; as pequenas não são cortadas, para não virarem discos achatados.
 function construirPedra(malha, pedra) {
-  const base = pedra.cor ? [0.58, 0.46, 0.40] : [0.54, 0.52, 0.52];
+  const base = pedra.cor ? [0.62, 0.45, 0.39] : [0.58, 0.56, 0.57];
   const chao = altura(pedra.x, pedra.z);
   const cor = ponto => {
-    const k = 0.84 + 0.26 * limitar((ponto[1] - chao) / pedra.h, 0, 1);
+    const k = 0.80 + 0.30 * limitar((ponto[1] - chao) / pedra.h, 0, 1);
     return [base[0] * k, base[1] * k, base[2] * k];
   };
   const profundidade = pedra.r * (0.75 + 0.35 * acaso2(pedra.s, 1));
-  const nivel = pedra.r > 1.4 ? 3 : 2;
-  esferoide(malha, pedra.x, chao + pedra.h * 0.30, pedra.z, pedra.r, pedra.h * 0.72, profundidade, pedra.s, 0.12, nivel, cor, MATERIAL.rocha, pedra.s * 1.7, 0.5, 0.62);
-  if (pedra.r > 1.4) {
-    esferoide(malha, pedra.x + pedra.r * 0.5, chao + pedra.h * 0.15, pedra.z - pedra.r * 0.35, pedra.r * 0.6, pedra.h * 0.4, pedra.r * 0.55, pedra.s + 3, 0.12, 3, cor, MATERIAL.rocha, pedra.s, 0.5, 0.62);
+  const grande = pedra.r > 1.4;
+  const nivel = 1;
+  const forma = (dx, dz, escala, semente) => esferoide(malha, pedra.x + dx, chao + pedra.h * 0.30 * escala, pedra.z + dz, pedra.r * escala, pedra.h * 0.80 * escala, profundidade * escala, semente, grande ? 0.20 : 0.24, nivel, cor, MATERIAL.rocha, semente * 1.7, 0.45, grande ? 0.75 : 0);
+  forma(0, 0, 1, pedra.s);
+  if (grande) {
+    forma(pedra.r * 0.5, -pedra.r * 0.35, 0.6, pedra.s + 3);
   }
   if (pedra.r > 1.9) {
-    esferoide(malha, pedra.x - pedra.r * 0.55, chao + pedra.h * 0.12, pedra.z - pedra.r * 0.2, pedra.r * 0.5, pedra.h * 0.34, pedra.r * 0.5, pedra.s + 7, 0.12, 3, cor, MATERIAL.rocha, pedra.s * 2, 0.5, 0.62);
+    forma(-pedra.r * 0.55, -pedra.r * 0.2, 0.5, pedra.s + 7);
   }
 }
 
@@ -548,44 +545,49 @@ function construirColina(malha, { x, z, rx, ry, rz, copa, tom }) {
   }
 }
 
-// Massa de rocha em anéis: estratos, fendas verticais e relevo miúdo. Devolve o centro do topo.
+// Massa de rocha em anéis. Cada bloco de faces e cada estrato tem o próprio recuo e inclinação, então a parede vira planos
+// de claro e escuro com saliências irregulares; fendas verticais fundas, borda do topo quebrada e mato pendurado nela.
+// Devolve o centro do topo.
 function massaDeRocha(malha, { cx, cz, rx, rz, alto, aneis, lados, semente, verde, inclinacao = 2.2 }) {
   const chao = 0.3;
+  const estratos = Math.max(3, Math.round(alto / 1.6));
   const pontos = [];
-  const fenda = [];
+  const tons = new Map();
   for (let k = 0; k <= aneis; k++) {
     const f = k / aneis;
     const raioBase = 1 - 0.26 * Math.pow(f, 1.7);
     const fileira = [];
-    const fendas = [];
     for (let i = 0; i < lados; i++) {
       const angulo = i / lados * 2 * Math.PI;
+      const bloco = Math.floor(i / 3);
+      // Cada bloco tem os estratos numa altura própria: a parede não vira tijolos alinhados.
+      const subida = f * estratos + acaso3(bloco, 17, semente) * 1.2;
+      const estrato = Math.floor(subida);
+      const noEstrato = subida - estrato;
+      const recuo = acaso3(bloco, estrato, semente) - 0.5;
+      const inclina = (acaso3(bloco, estrato + 40, semente) - 0.5) * 0.5;
       const desvio = 2.4 * ruido2(angulo * 1.7 + semente, f * 3);
       const rachadura = Math.abs(Math.sin(angulo * 9 + desvio));
       const fina = Math.abs(Math.sin(angulo * 23 + 3 * desvio + 1.3));
-      const sulco = 1 - suave(0, 0.2, rachadura) + 0.5 * (1 - suave(0, 0.12, fina));
-      const estrato = (f * 9) % 1;
+      const sulco = Math.min(1, 1 - suave(0, 0.16, rachadura) + 0.5 * (1 - suave(0, 0.1, fina)));
       const miudo = ruido2(Math.cos(angulo) * 5 + semente, Math.sin(angulo) * 5 + f * 12) - 0.5;
-      const raio = raioBase * (1 - 0.06 * sulco - 0.012 * estrato + 0.05 * miudo);
-      const y = chao + alto * Math.pow(f, 0.92) + 0.18 * (acaso3(i, k, semente) - 0.5);
-      fileira.push([cx + inclinacao * f + Math.cos(angulo) * rx * raio, y, cz + Math.sin(angulo) * rz * raio]);
-      fendas.push(sulco);
+      const raio = raioBase * (1 + 0.10 * recuo + 0.05 * inclina * noEstrato - 0.13 * sulco + 0.04 * miudo);
+      // O topo é quebrado: a borda sobe e desce até 1,2 m, com cada bloco numa altura.
+      const quebra = ((ruido2(angulo * 2.2 + semente, 5) - 0.5) * 2 + (acaso3(bloco, 99, semente) - 0.5)) * 0.8 * suave(0.78, 1, f);
+      const y = chao + alto * Math.pow(f, 0.92) + 0.15 * (acaso3(i, k, semente) - 0.5) + quebra;
+      const ponto = [cx + inclinacao * f + Math.cos(angulo) * rx * raio, y, cz + Math.sin(angulo) * rz * raio];
+      fileira.push(ponto);
+      // Cor: do vermelho-terra embaixo ao salmão em cima, estratos alternados, alguns ocres, fendas avermelhadas e escuras.
+      const t = 0.1 + 0.9 * f;
+      const ocre = acaso3(estrato, 7, semente) > 0.72 ? 1 : 0;
+      const estratoTom = 0.94 + 0.10 * acaso3(estrato, 3, semente) + 0.03 * (estrato % 2);
+      const escuro = (1 - 0.40 * sulco) * estratoTom * (0.95 + 0.1 * acaso3(i, k, semente));
+      const cor = [misturar(0.70, 0.97, t) + 0.05 * ocre, misturar(0.40, 0.70, t) + 0.03 * ocre, misturar(0.38, 0.62, t) - 0.06 * ocre];
+      tons.set(ponto, cor.map(c => c * escuro));
     }
     pontos.push(fileira);
-    fenda.push(fendas);
   }
-  // Cor por vértice: as fendas escurecem aos poucos, sem virar retângulos.
-  const corDoVertice = new Map();
-  for (let k = 0; k <= aneis; k++) {
-    for (let i = 0; i < lados; i++) {
-      const t = 0.15 + 0.85 * k / aneis;
-      const veio = 0.94 + 0.12 * ruido2(i * 0.9 + semente, k * 0.12);
-      const escuro = 1 - 0.16 * Math.min(1, fenda[k][i]);
-      const sorteio = (0.97 + 0.06 * acaso2(i * 3 + semente, k * 7)) * veio * escuro;
-      corDoVertice.set(pontos[k][i], [misturar(0.66, 0.90, t) * sorteio, misturar(0.50, 0.73, t) * sorteio, misturar(0.45, 0.63, t) * sorteio]);
-    }
-  }
-  const corDoPonto = ponto => corDoVertice.get(ponto);
+  const corDoPonto = ponto => tons.get(ponto);
   for (let k = 0; k < aneis; k++) {
     for (let i = 0; i < lados; i++) {
       const j = (i + 1) % lados;
@@ -596,7 +598,8 @@ function massaDeRocha(malha, { cx, cz, rx, rz, alto, aneis, lados, semente, verd
     return null;
   }
   const topo = pontos[aneis];
-  const cy = chao + alto + 1.1;
+  const topoY = Math.max(...topo.map(p => p[1]));
+  const cy = topoY + 0.6;
   const centro = topo.reduce((soma, p) => [soma[0] + p[0] / lados, soma[1], soma[2] + p[2] / lados], [0, 0, 0]);
   for (let i = 0; i < lados; i++) {
     const cor = [0.28 + 0.1 * acaso2(i, 4), 0.50 + 0.08 * acaso2(i, 5), 0.18];
@@ -607,6 +610,23 @@ function massaDeRocha(malha, { cx, cz, rx, rz, alto, aneis, lados, semente, verd
     const p = pontos[aneis - 1][i];
     const q = pontos[aneis - 1][j];
     malha.quadrilatero([p[0], p[1] + 0.9, p[2]], [q[0], q[1] + 0.9, q[2]], topo[j], topo[i], [0.24, 0.45, 0.16], MATERIAL.planta);
+  }
+  // Mato caindo pela borda: tiras que descem de 1,4 a 5 m, mais escuras e fechadas na ponta.
+  for (let i = 0; i < lados; i++) {
+    const sorteio = acaso3(i, 5, semente);
+    if (sorteio > 0.5) {
+      continue;
+    }
+    const descida = Math.min(aneis - 1, 4 + Math.floor(sorteio * 22));
+    const j = (i + 1) % lados;
+    const pe = pontos[aneis - descida][i];
+    const sai = normalizar([pe[0] - (cx + inclinacao), 0, pe[2] - cz]);
+    const ponta = [pe[0] + sai[0] * 0.22, pe[1], pe[2] + sai[2] * 0.22];
+    const cor = ponto => {
+      const k = limitar((ponto[1] - ponta[1]) / (topo[i][1] - ponta[1]), 0, 1);
+      return [misturar(0.14, 0.30, k), misturar(0.34, 0.54, k), misturar(0.11, 0.17, k)];
+    };
+    malha.triangulo([topo[i][0] + sai[0] * 0.2, topo[i][1] + 0.3, topo[i][2] + sai[2] * 0.2], [topo[j][0] + sai[0] * 0.2, topo[j][1] + 0.3, topo[j][2] + sai[2] * 0.2], ponta, cor, MATERIAL.planta);
   }
   return [centro[0], cy, centro[2]];
 }
@@ -739,14 +759,15 @@ function construirBicho(malha) {
 
 // ---------- personagem: partes articuladas, origem de cada uma na junta ----------
 const COR_PERSONAGEM = {
-  blusa: [0.96, 0.34, 0.38],
-  calca: [0.22, 0.10, 0.56],
+  blusa: [0.93, 0.18, 0.46],
+  calca: [0.14, 0.17, 0.44],
   pele: [0.96, 0.70, 0.55],
   chapeu: [0.98, 0.97, 0.93],
-  faixa: [0.96, 0.34, 0.38],
+  faixa: [0.93, 0.18, 0.46],
   sapato: [0.97, 0.97, 0.97],
 };
 
+// Membros e tronco são cilindros de 8 a 10 lados e a cabeça uma esfera: cada face pega um tom, e o volume aparece.
 function construirPersonagem() {
   const C = COR_PERSONAGEM;
   const O = MATERIAL.personagem;
@@ -758,28 +779,195 @@ function construirPersonagem() {
   return {
     // Origem na cintura: cintura estreita, peito largo, ombros arredondados e pescoço.
     torso: feita(m => {
-      m.tronco(0, 0, 0.38, 0, 0.46, 0.26, 0.34, 0.22, C.blusa, O);
-      m.tronco(0, 0, 0.60, 0.38, 0.52, 0.25, 0.46, 0.26, C.blusa, O);
-      esferoide(m, -0.275, 0.55, 0, 0.075, 0.075, 0.075, 1, 0, 1, C.blusa, O);
-      esferoide(m, 0.275, 0.55, 0, 0.075, 0.075, 0.075, 2, 0, 1, C.blusa, O);
+      m.cilindro(0, 0, 0, 0.17, 0.225, 0.38, 10, C.blusa, O, 0, 0.62);
+      m.cilindro(0, 0.38, 0, 0.225, 0.255, 0.22, 10, C.blusa, O, 0, 0.52);
+      esferoide(m, -0.275, 0.55, 0, 0.075, 0.075, 0.075, 1, 0, 2, C.blusa, O);
+      esferoide(m, 0.275, 0.55, 0, 0.075, 0.075, 0.075, 2, 0, 2, C.blusa, O);
       m.cilindro(0, 0.58, 0, 0.055, 0.05, 0.08, 8, C.pele, O);
     }),
-    quadril: feita(m => m.tronco(0, 0, 0.10, -0.14, 0.38, 0.23, 0.43, 0.26, C.calca, O)),
+    quadril: feita(m => m.cilindro(0, -0.14, 0, 0.21, 0.19, 0.24, 10, C.calca, O, 0, 0.62)),
     cabeca: feita(m => {
-      esferoide(m, 0, 0.17, 0, 0.16, 0.185, 0.16, 5, 0.02, 1, C.pele, O);
-      m.cilindro(0, 0.28, 0, 0.33, 0.30, 0.04, 10, C.chapeu, O);                       // aba
-      m.cilindro(0, 0.30, 0, 0.19, 0.16, 0.16, 8, C.chapeu, O);
-      m.cilindro(0, 0.30, 0, 0.195, 0.19, 0.045, 8, C.faixa, O);
+      esferoide(m, 0, 0.17, 0, 0.16, 0.185, 0.16, 5, 0.02, 2, C.pele, O);
+      m.cilindro(0, 0.28, 0, 0.33, 0.30, 0.04, 12, C.chapeu, O);                       // aba
+      m.cilindro(0, 0.30, 0, 0.19, 0.16, 0.16, 10, C.chapeu, O);
+      m.cilindro(0, 0.30, 0, 0.195, 0.19, 0.045, 10, C.faixa, O);
     }),
-    braco: feita(m => m.tronco(0, 0, 0, -0.34, 0.12, 0.12, 0.1, 0.1, C.blusa, O)),
+    braco: feita(m => m.cilindro(0, -0.34, 0, 0.05, 0.062, 0.34, 8, C.blusa, O)),
     antebraco: feita(m => {
-      m.tronco(0, 0, 0, -0.28, 0.1, 0.1, 0.085, 0.085, C.pele, O);
-      esferoide(m, 0, -0.31, 0, 0.065, 0.065, 0.065, 3, 0, 1, C.pele, O);
+      m.cilindro(0, -0.28, 0, 0.042, 0.05, 0.28, 8, C.pele, O);
+      esferoide(m, 0, -0.31, 0, 0.06, 0.065, 0.06, 3, 0, 1, C.pele, O);
     }),
-    coxa: feita(m => m.tronco(0, 0, 0, -0.44, 0.17, 0.17, 0.14, 0.14, C.calca, O)),
+    coxa: feita(m => m.cilindro(0, -0.44, 0, 0.072, 0.092, 0.44, 8, C.calca, O)),
     canela: feita(m => {
-      m.tronco(0, 0, 0, -0.40, 0.14, 0.14, 0.11, 0.11, C.calca, O);
-      m.caixa(0, -0.44, 0.05, 0.14, 0.09, 0.28, C.sapato, O);
+      m.cilindro(0, -0.40, 0, 0.055, 0.072, 0.40, 8, C.calca, O);
+      esferoide(m, 0, -0.43, 0.05, 0.068, 0.05, 0.13, 4, 0, 1, C.sapato, O);
     }),
   };
+}
+
+// ---------- sólidos: a colisão do personagem e da câmera sai das mesmas malhas que são desenhadas ----------
+const ESTATICO = construirEstatico();
+// raio: 40 cm de corpo mais a folga da grade de 25 cm (um sólido pode estar até 18 cm além do centro da célula marcada).
+const CORPO = { altura: 1.95, raio: 0.5 };
+const GRADE_DE_SOLIDOS = { x0: -62, z0: -36, passo: 0.25, nx: 560, nz: 668 };
+const SOLIDOS = construirSolidos(ESTATICO.dados);
+
+// Distância de um ponto a um triângulo, no plano xz (zero se estiver dentro).
+function distanciaAoTriangulo(px, pz, ax, az, bx, bz, cx, cz) {
+  const lado = (x0, z0, x1, z1) => (x1 - x0) * (pz - z0) - (z1 - z0) * (px - x0);
+  const s1 = lado(ax, az, bx, bz);
+  const s2 = lado(bx, bz, cx, cz);
+  const s3 = lado(cx, cz, ax, az);
+  if ((s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0)) {
+    return 0;
+  }
+  const segmento = (x0, z0, x1, z1) => {
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const t = limitar(((px - x0) * dx + (pz - z0) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+    return Math.hypot(px - x0 - t * dx, pz - z0 - t * dz);
+  };
+  return Math.min(segmento(ax, az, bx, bz), segmento(bx, bz, cx, cz), segmento(cx, cz, ax, az));
+}
+
+// Distância euclidiana exata (Felzenszwalb) de cada célula à mais próxima marcada em `ocupado`, em metros.
+function distanciaAoOcupado(ocupado, nx, nz, passo) {
+  const infinito = 1e12;
+  const f = new Float64Array(Math.max(nx, nz));
+  const v = new Int32Array(f.length);
+  const z = new Float64Array(f.length + 1);
+  const d = new Float64Array(f.length);
+  const quadrados = new Float32Array(nx * nz);
+  const unidimensional = (n) => {
+    let k = 0;
+    v[0] = 0;
+    z[0] = -infinito;
+    z[1] = infinito;
+    for (let q = 1; q < n; q++) {
+      let s;
+      while ((s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k])) <= z[k]) {
+        k--;
+      }
+      k++;
+      v[k] = q;
+      z[k] = s;
+      z[k + 1] = infinito;
+    }
+    k = 0;
+    for (let q = 0; q < n; q++) {
+      while (z[k + 1] < q) {
+        k++;
+      }
+      d[q] = (q - v[k]) ** 2 + f[v[k]];
+    }
+  };
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < nz; j++) {
+      f[j] = ocupado[j * nx + i] ? 0 : infinito;
+    }
+    unidimensional(nz);
+    for (let j = 0; j < nz; j++) {
+      quadrados[j * nx + i] = d[j];
+    }
+  }
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) {
+      f[i] = quadrados[j * nx + i];
+    }
+    unidimensional(nx);
+    for (let i = 0; i < nx; i++) {
+      quadrados[j * nx + i] = Math.min(99, Math.sqrt(d[i]) * passo);
+    }
+  }
+  return quadrados;
+}
+
+// Grade de 25 cm. `corpo`: células que a malha ocupa à altura do corpo. `baixo` e `alto`: menor e maior altura da malha
+// em cada célula (`...Largo`: alargadas em 50 cm), para a câmera.
+function construirSolidos(dados) {
+  const { x0, z0, passo, nx, nz } = GRADE_DE_SOLIDOS;
+  const corpo = new Uint8Array(nx * nz);
+  const baixo = new Float32Array(nx * nz).fill(Infinity);
+  const alto = new Float32Array(nx * nz).fill(-Infinity);
+  const meiaDiagonal = passo * 0.72;
+  for (let i = 0; i < dados.length; i += 21) {
+    const [ax, ay, az, bx, by, bz, cx, cy, cz] = [dados[i], dados[i + 1], dados[i + 2], dados[i + 7], dados[i + 8], dados[i + 9], dados[i + 14], dados[i + 15], dados[i + 16]];
+    const i0 = Math.max(0, Math.floor((Math.min(ax, bx, cx) - x0) / passo));
+    const i1 = Math.min(nx - 1, Math.floor((Math.max(ax, bx, cx) - x0) / passo));
+    const j0 = Math.max(0, Math.floor((Math.min(az, bz, cz) - z0) / passo));
+    const j1 = Math.min(nz - 1, Math.floor((Math.max(az, bz, cz) - z0) / passo));
+    if (i0 > i1 || j0 > j1) {
+      continue;
+    }
+    const menor = Math.min(ay, by, cy);
+    const maior = Math.max(ay, by, cy);
+    const chao = altura((ax + bx + cx) / 3, (az + bz + cz) / 3);
+    const noCorpo = menor < chao + CORPO.altura && maior > chao + 0.1;
+    for (let j = j0; j <= j1; j++) {
+      for (let k = i0; k <= i1; k++) {
+        if (distanciaAoTriangulo(x0 + (k + 0.5) * passo, z0 + (j + 0.5) * passo, ax, az, bx, bz, cx, cz) > meiaDiagonal) {
+          continue;
+        }
+        baixo[j * nx + k] = Math.min(baixo[j * nx + k], menor);
+        alto[j * nx + k] = Math.max(alto[j * nx + k], maior);
+        corpo[j * nx + k] |= noCorpo;
+      }
+    }
+  }
+  const alargar = (grade, escolher, vazio) => {
+    const saida = new Float32Array(grade);
+    for (const [passoI, passoJ] of [[1, 0], [0, 1]]) {
+      const entrada = Float32Array.from(saida);
+      for (let j = 0; j < nz; j++) {
+        for (let k = 0; k < nx; k++) {
+          let valor = vazio;
+          for (let d = -2; d <= 2; d++) {
+            const ii = k + d * passoI;
+            const jj = j + d * passoJ;
+            if (ii >= 0 && ii < nx && jj >= 0 && jj < nz) {
+              valor = escolher(valor, entrada[jj * nx + ii]);
+            }
+          }
+          saida[j * nx + k] = valor;
+        }
+      }
+    }
+    return saida;
+  };
+  return {
+    distancia: distanciaAoOcupado(corpo, nx, nz, passo),
+    baixo,
+    alto,
+    baixoLargo: alargar(baixo, Math.min, Infinity),
+    altoLargo: alargar(alto, Math.max, -Infinity),
+  };
+}
+
+// Distância do ponto ao sólido que o corpo atravessaria, em metros (99 fora da grade).
+function distanciaAoSolido(x, z) {
+  const { x0, z0, passo, nx, nz } = GRADE_DE_SOLIDOS;
+  const fi = (x - x0) / passo - 0.5;
+  const fj = (z - z0) / passo - 0.5;
+  if (fi < 0 || fj < 0 || fi >= nx - 1 || fj >= nz - 1) {
+    return 99;
+  }
+  const i = Math.floor(fi);
+  const j = Math.floor(fj);
+  const u = fi - i;
+  const v = fj - j;
+  const d = SOLIDOS.distancia;
+  return misturar(misturar(d[j * nx + i], d[j * nx + i + 1], u), misturar(d[(j + 1) * nx + i], d[(j + 1) * nx + i + 1], u), v);
+}
+
+// O ponto está na malha (largo: ou a 50 cm dela, em planta, e a 30 cm em altura).
+function solidoNaCamera(x, y, z, largo) {
+  const { x0, z0, passo, nx, nz } = GRADE_DE_SOLIDOS;
+  const i = Math.floor((x - x0) / passo);
+  const j = Math.floor((z - z0) / passo);
+  if (i < 0 || j < 0 || i >= nx || j >= nz) {
+    return false;
+  }
+  const folga = largo ? 0.3 : 0.1;
+  const [baixo, alto] = largo ? [SOLIDOS.baixoLargo, SOLIDOS.altoLargo] : [SOLIDOS.baixo, SOLIDOS.alto];
+  return y > baixo[j * nx + i] - folga && y < alto[j * nx + i] + folga;
 }
