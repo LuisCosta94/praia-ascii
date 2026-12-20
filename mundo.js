@@ -109,12 +109,7 @@ function passo(dt) {
   J.tempo += dt;
   deixarPegadas(andou, dt);
 
-  // A câmera suaviza os alvos; soltar a entrada não deixa deriva, porque os alvos só mudam com entrada.
-  const k = 1 - Math.exp(-dt * 12);
-  CAMERA.yaw += (CAMERA.alvoYaw - CAMERA.yaw) * k;
-  CAMERA.el += (CAMERA.alvoEl - CAMERA.el) * k;
-  CAMERA.zoom += (CAMERA.alvoZoom - CAMERA.zoom) * k;
-  encurtarCameraAteObstaculo(dt);
+  moverCamera(dt);
 }
 
 // Uma pegada a cada 70 cm, alternando os pés; some em 6 s.
@@ -192,17 +187,23 @@ function poseDoPersonagem(partes) {
 }
 
 // ---------- câmera ----------
-const CAMERA_MINIMA = 1.8;                       // abaixo disto o personagem some, em vez de ocupar a tela
+// A câmera só desvia de terreno, rocha, penhasco, barco e água. Árvores, moitas e o que ainda estiver na frente
+// enquanto ela se move são recortados pelo shader, então ela nunca precisa saltar.
+const DISTANCIA_MINIMA = 3;
+// Máximo por quadro de 1/60 s, em metros em relação ao personagem. Os três são perpendiculares: somam menos de 0,5 m.
+const PASSO_DA_CAMERA = { giro: 0.4, subida: 0.2, distancia: 0.2 };
+// Quando o passo normal poria o olho num sólido: junto do giro cabe um escape curto; sem o giro, um longo.
+const ESCAPE = { comGiro: 0.25, semGiro: 0.45 };
 // Por quanto tempo um obstáculo continua valendo depois de sair do raio. Sem isso, cada saliência do penhasco que
 // passa atrás do personagem encurta a câmera e a solta de novo, como um zoom pulsando.
 const MEMORIA_DA_CAMERA = 4;
 
-// Anda do personagem à câmera e devolve a distância livre: a maior em que o raio não cruza a malha
-// e a própria câmera fica a 30 cm dela. Sem lugar livre, devolve 30 cm: melhor colada (e o personagem some) que dentro.
-function distanciaLivreDaCamera(distancia, elevacao = elevacaoDaCamera()) {
+// Anda do personagem à câmera e devolve a distância livre: a maior em que o raio não cruza um sólido
+// e a própria câmera fica a 30 cm dele, nunca menos que DISTANCIA_MINIMA.
+function distanciaLivreDaCamera(distancia, elevacao) {
   const alvo = alvoDaCamera();
   const direcao = direcaoDaCamera(elevacao);
-  let livre = 0.3;
+  let livre = DISTANCIA_MINIMA;
   for (let t = 0.3; t <= distancia; t += 0.15) {
     const x = alvo[0] + direcao[0] * t;
     const y = alvo[1] + direcao[1] * t;
@@ -211,7 +212,7 @@ function distanciaLivreDaCamera(distancia, elevacao = elevacaoDaCamera()) {
       break;
     }
     if (!cameraBate(x, y, z)) {
-      livre = t;
+      livre = Math.max(livre, t);
     }
   }
   return livre;
@@ -248,9 +249,9 @@ function elevacaoDaCamera() {
   return CAMERA.el + CAMERA.sobe;
 }
 
-function direcaoDaCamera(elevacao = elevacaoDaCamera()) {
-  const sy = Math.sin(CAMERA.yaw);
-  const cy = Math.cos(CAMERA.yaw);
+function direcaoDaCamera(elevacao = elevacaoDaCamera(), yaw = CAMERA.yaw) {
+  const sy = Math.sin(yaw);
+  const cy = Math.cos(yaw);
   const se = Math.sin(elevacao);
   const ce = Math.cos(elevacao);
   return [-sy * ce, se, -cy * ce];
@@ -260,9 +261,9 @@ function distanciaDaCamera(campo) {
   return 6.3 / Math.tan(campo / 2) * CAMERA.zoom;      // personagem com cerca de 15% da altura da tela
 }
 
-// Sobe para escapar do obstáculo e, se não houver saída, encurta. Vale a pior restrição dos últimos segundos com a
-// mesma vista, e a câmera vai até ela suavemente; o corte é seco só quando o olho entraria em um sólido.
-function encurtarCameraAteObstaculo(dt) {
+// Onde a câmera quer estar: sobe para escapar do obstáculo e, se não houver saída, encurta. Vale a pior restrição dos
+// últimos segundos com a mesma vista.
+function destinoDaCamera() {
   const pedida = distanciaDaCamera(CAMERA.campo);
   const agora = { tempo: J.tempo, yaw: CAMERA.yaw, el: CAMERA.el, sobe: subidaDaCamera(pedida), livre: Infinity };
   CAMERA.restricoes = CAMERA.restricoes.filter(r => agora.tempo - r.tempo < MEMORIA_DA_CAMERA && Math.abs(r.yaw - agora.yaw) < 0.2 && Math.abs(r.el - agora.el) < 0.05);
@@ -272,23 +273,67 @@ function encurtarCameraAteObstaculo(dt) {
   if (livre < pedida - 0.2) {
     agora.livre = livre;
   }
-  const alvo = Math.min(pedida, ...CAMERA.restricoes.map(r => r.livre));
-  const aproximar = (valor, ate, velocidade) => valor + (ate - valor) * (1 - Math.exp(-dt * velocidade));
-  CAMERA.sobe = aproximar(CAMERA.sobe, sobe, sobe > CAMERA.sobe ? 4 : 1.5);
-  CAMERA.distanciaLivre = Math.min(pedida, aproximar(CAMERA.distanciaLivre, alvo, alvo < CAMERA.distanciaLivre ? 4 : 2.5));
-  // Recua só o necessário para o olho sair do sólido; o resto do caminho até o alvo continua suave.
-  const direcao = direcaoDaCamera();
-  const alvoDoOlhar = alvoDaCamera();
-  while (CAMERA.distanciaLivre > 0.3 && raioBate(...alvoDoOlhar.map((valor, i) => valor + direcao[i] * CAMERA.distanciaLivre))) {
-    CAMERA.distanciaLivre -= 0.15;
+  return { sobe, distancia: Math.min(pedida, ...CAMERA.restricoes.map(r => r.livre)) };
+}
+
+function posicaoDoOlho(yaw, elevacao, distancia) {
+  const alvo = alvoDaCamera();
+  const direcao = direcaoDaCamera(elevacao, yaw);
+  const olho = alvo.map((valor, i) => valor + direcao[i] * distancia);
+  olho[1] = Math.max(olho[1], altura(olho[0], olho[2]) + 0.6, 0.65);
+  return olho;
+}
+
+const olhoBate = (yaw, elevacao, distancia) => raioBate(...posicaoDoOlho(yaw, elevacao, distancia));
+
+// Põe a câmera direto no destino, sem transição: só para o primeiro quadro.
+function assentarCamera() {
+  CAMERA.restricoes = [];
+  const destino = destinoDaCamera();
+  let elevacao = CAMERA.el + destino.sobe;
+  while (elevacao < 85 * GRAUS && olhoBate(CAMERA.yaw, elevacao, destino.distancia)) {
+    elevacao += 3 * GRAUS;
   }
+  CAMERA.sobe = elevacao - CAMERA.el;
+  CAMERA.distanciaLivre = destino.distancia;
+}
+
+// Segue os alvos da entrada e o destino, sempre com velocidade máxima. Se o passo levaria o olho para dentro de um
+// sólido, escapa aproximando ou subindo, e em último caso desfaz o giro do quadro.
+function moverCamera(dt) {
+  const quadros = dt * 60;
+  const antes = { yaw: CAMERA.yaw, elevacao: elevacaoDaCamera(), distancia: CAMERA.distanciaLivre };
+  const raio = Math.max(antes.distancia, DISTANCIA_MINIMA);
+  const ate = (delta, maximo) => limitar(delta, -maximo, maximo);
+  const aproximar = (valor, alvo, velocidade) => (alvo - valor) * (1 - Math.exp(-dt * velocidade));
+  // A câmera suaviza os alvos; soltar a entrada não deixa deriva, porque os alvos só mudam com entrada.
+  CAMERA.yaw += ate(aproximar(CAMERA.yaw, CAMERA.alvoYaw, 12), PASSO_DA_CAMERA.giro * quadros / raio);
+  CAMERA.el += aproximar(CAMERA.el, CAMERA.alvoEl, 12);
+  CAMERA.zoom += aproximar(CAMERA.zoom, CAMERA.alvoZoom, 12);
+
+  const destino = destinoDaCamera();
+  const alvoEl = CAMERA.el + destino.sobe;
+  let elevacao = antes.elevacao + ate(aproximar(antes.elevacao, alvoEl, alvoEl > antes.elevacao ? 4 : 1.5), PASSO_DA_CAMERA.subida * quadros / raio);
+  let distancia = antes.distancia + ate(aproximar(antes.distancia, destino.distancia, destino.distancia < antes.distancia ? 4 : 2.5), PASSO_DA_CAMERA.distancia * quadros);
+  if (olhoBate(CAMERA.yaw, elevacao, distancia)) {
+    const saidas = yaw => {
+      const escape = (yaw === antes.yaw ? ESCAPE.semGiro : ESCAPE.comGiro) * quadros;
+      return [
+        [antes.elevacao, Math.max(DISTANCIA_MINIMA, antes.distancia - escape)],
+        [Math.min(85 * GRAUS, antes.elevacao + escape / raio), antes.distancia],
+        [antes.elevacao, antes.distancia],
+      ].map(([e, d]) => [yaw, e, d]);
+    };
+    const opcoes = [...saidas(CAMERA.yaw), ...saidas(antes.yaw)];
+    const saida = opcoes.find(([y, e, d]) => !olhoBate(y, e, d)) ?? opcoes[4];
+    [CAMERA.yaw, elevacao, distancia] = saida;
+  }
+  CAMERA.sobe = elevacao - CAMERA.el;
+  CAMERA.distanciaLivre = distancia;
 }
 
 function camera(aspecto, campo) {
-  const alvo = alvoDaCamera();
-  const direcao = direcaoDaCamera();
-  const olho = alvo.map((valor, i) => valor + direcao[i] * CAMERA.distanciaLivre);
-  olho[1] = Math.max(olho[1], altura(olho[0], olho[2]) + 0.6, 0.65);
+  const olho = posicaoDoOlho(CAMERA.yaw, elevacaoDaCamera(), CAMERA.distanciaLivre);
   // O olhar fica 10 graus abaixo da elevação da câmera: põe o horizonte em 40% da altura.
   const inclinacao = elevacaoDaCamera() - 10 * GRAUS;
   const frente = [Math.sin(CAMERA.yaw) * Math.cos(inclinacao), -Math.sin(inclinacao), Math.cos(CAMERA.yaw) * Math.cos(inclinacao)];
@@ -438,7 +483,7 @@ async function iniciar() {
     ajustar();
     controle.recomecar();
   });
-  CAMERA.distanciaLivre = distanciaLivreDaCamera(distanciaDaCamera(campo));
+  assentarCamera();
 
   const sombras = new Float32Array(MAXIMO_DE_SOMBRAS * 4);
   const pegadasNaGpu = new Float32Array(MAXIMO_DE_PEGADAS * 4);
@@ -527,10 +572,15 @@ async function iniciar() {
     gl.uniformMatrix4fv(programa.local('vp'), false, vp);
     gl.uniformMatrix4fv(programa.local('modelo'), false, identidade());
     gl.uniform1f(programa.local('envolver'), 0.10);
+    gl.uniform3f(programa.local('centroDoPersonagem'), J.x, Math.max(altura(J.x, J.z), TORNOZELO) + 0.95, J.z);
     gl.bindVertexArray(estatico.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, estatico.quantidade);
+    gl.uniform1i(programa.local('recortar'), 1);
+    gl.drawArrays(gl.TRIANGLES, 0, ESTATICO.vegetacao);
+    gl.uniform1i(programa.local('recortar'), 2);
+    gl.drawArrays(gl.TRIANGLES, ESTATICO.vegetacao, estatico.quantidade - ESTATICO.vegetacao);
+    gl.uniform1i(programa.local('recortar'), 0);
     gl.uniform1f(programa.local('envolver'), 0.55);                // o personagem leva luz ao redor, para as costas não ficarem na sombra
-    for (const { malha, matriz } of CAMERA.distanciaLivre > CAMERA_MINIMA + 0.1 ? poseDoPersonagem(partes) : []) {
+    for (const { malha, matriz } of poseDoPersonagem(partes)) {
       gl.uniformMatrix4fv(programa.local('modelo'), false, matriz);
       gl.bindVertexArray(malha.vao);
       gl.drawArrays(gl.TRIANGLES, 0, malha.quantidade);

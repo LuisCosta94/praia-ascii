@@ -422,9 +422,6 @@ function construirEstatico() {
   for (const pedra of PEDRAS) {
     construirPedra(malha, pedra);
   }
-  for (const arvore of ARVORES) {
-    construirArvore(malha, arvore);
-  }
   construirPenhasco(malha);
   construirBarco(malha);
   construirNavio(malha);
@@ -433,6 +430,11 @@ function construirEstatico() {
   construirColina(malha, { x: 54, z: 140, rx: 46, ry: 17, rz: 30, copa: 4.5, tom: [1, 1, 1] });
   construirColina(malha, { x: 95, z: 220, rx: 90, ry: 32, rz: 60, copa: 8, tom: [0.92, 1, 1.06] });
   construirColina(malha, { x: 180, z: 300, rx: 130, ry: 45, rz: 80, copa: 12, tom: [0.86, 1, 1.12] });
+  // Árvores e moitas por último: daqui em diante a malha é vegetação, que a câmera atravessa e o shader recorta.
+  malha.vegetacao = malha.dados.length / 7;
+  for (const arvore of ARVORES) {
+    construirArvore(malha, arvore);
+  }
   return malha;
 }
 
@@ -814,7 +816,7 @@ const ESTATICO = construirEstatico();
 // raio: 40 cm de corpo mais a folga da grade de 25 cm (um sólido pode estar até 18 cm além do centro da célula marcada).
 const CORPO = { altura: 1.95, raio: 0.5 };
 const GRADE_DE_SOLIDOS = { x0: -62, z0: -36, passo: 0.25, nx: 560, nz: 668 };
-const SOLIDOS = construirSolidos(ESTATICO.dados);
+const SOLIDOS = construirSolidos(ESTATICO.dados, ESTATICO.vegetacao);
 
 // Distância de um ponto a um triângulo, no plano xz (zero se estiver dentro).
 function distanciaAoTriangulo(px, pz, ax, az, bx, bz, cx, cz) {
@@ -886,12 +888,11 @@ function distanciaAoOcupado(ocupado, nx, nz, passo) {
   return quadrados;
 }
 
-// Grade de 25 cm. `corpo`: células que a malha ocupa à altura do corpo. `baixo` e `alto`: menor e maior altura da malha
-// em cada célula (`...Largo`: alargadas em 50 cm), para a câmera.
-function construirSolidos(dados) {
+// Grade de 25 cm. `corpo`: células que a malha ocupa à altura do corpo (árvores incluídas). `alto`: maior altura em cada
+// célula do que a câmera não atravessa, sem a vegetação (`altoLargo`: alargada em 50 cm). Abaixo dela é maciço.
+function construirSolidos(dados, vegetacao) {
   const { x0, z0, passo, nx, nz } = GRADE_DE_SOLIDOS;
   const corpo = new Uint8Array(nx * nz);
-  const baixo = new Float32Array(nx * nz).fill(Infinity);
   const alto = new Float32Array(nx * nz).fill(-Infinity);
   const meiaDiagonal = passo * 0.72;
   for (let i = 0; i < dados.length; i += 21) {
@@ -912,8 +913,9 @@ function construirSolidos(dados) {
         if (distanciaAoTriangulo(x0 + (k + 0.5) * passo, z0 + (j + 0.5) * passo, ax, az, bx, bz, cx, cz) > meiaDiagonal) {
           continue;
         }
-        baixo[j * nx + k] = Math.min(baixo[j * nx + k], menor);
-        alto[j * nx + k] = Math.max(alto[j * nx + k], maior);
+        if (i < vegetacao * 7) {
+          alto[j * nx + k] = Math.max(alto[j * nx + k], maior);
+        }
         corpo[j * nx + k] |= noCorpo;
       }
     }
@@ -940,9 +942,7 @@ function construirSolidos(dados) {
   };
   return {
     distancia: distanciaAoOcupado(corpo, nx, nz, passo),
-    baixo,
     alto,
-    baixoLargo: alargar(baixo, Math.min, Infinity),
     altoLargo: alargar(alto, Math.max, -Infinity),
   };
 }
@@ -963,7 +963,7 @@ function distanciaAoSolido(x, z) {
   return misturar(misturar(d[j * nx + i], d[j * nx + i + 1], u), misturar(d[(j + 1) * nx + i], d[(j + 1) * nx + i + 1], u), v);
 }
 
-// O ponto está na malha (largo: ou a 50 cm dela, em planta, e a 30 cm em altura).
+// O ponto está dentro de rocha, penhasco, barco ou colina (largo: ou a 50 cm deles em planta e 30 cm em altura).
 function solidoNaCamera(x, y, z, largo) {
   const { x0, z0, passo, nx, nz } = GRADE_DE_SOLIDOS;
   const i = Math.floor((x - x0) / passo);
@@ -972,6 +972,5 @@ function solidoNaCamera(x, y, z, largo) {
     return false;
   }
   const folga = largo ? 0.3 : 0.1;
-  const [baixo, alto] = largo ? [SOLIDOS.baixoLargo, SOLIDOS.altoLargo] : [SOLIDOS.baixo, SOLIDOS.alto];
-  return y > baixo[j * nx + i] - folga && y < alto[j * nx + i] + folga;
+  return y < (largo ? SOLIDOS.altoLargo : SOLIDOS.alto)[j * nx + i] + folga;
 }

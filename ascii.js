@@ -13,6 +13,7 @@ const ALTURA_MINIMA_CELULA = 4;
 const ZOOM_MAXIMO = 8;
 // Alturas de célula que a pessoa pode escolher, em pixels CSS.
 const ALTURAS_DE_LETRA = [4, 5, 6, 8, 10, 12, 16, 20, 24];
+const LINHAS_MINIMAS = 30;                 // ao escolher o tamanho das letras
 const AVISO_MS = 1000;
 
 // A posição na lista é o número do material. Do 5 em diante, o material é parado.
@@ -457,7 +458,13 @@ class Ascii {
       this.proporcao = larguraTela / alturaTela;
     }
     const alturaLivre = Math.min(alturaTela, larguraTela / this.proporcao);
-    const fixa = Math.round(this.alturaEscolhida * pixelsPorPonto) || this.alturaCelulaFixa;
+    this.alturaLivre = alturaLivre;
+    // A escolha da pessoa continua guardada, mas numa tela baixa (celular deitado) vale a maior que ainda cabe.
+    let escolhida = Math.round(this.alturaEscolhida * pixelsPorPonto);
+    while (escolhida > ALTURA_MINIMA_CELULA && !this.cabe(escolhida)) {
+      escolhida--;
+    }
+    const fixa = escolhida || this.alturaCelulaFixa;
     let alturaCelula = fixa || Math.max(ALTURA_MINIMA_CELULA, Math.round(ALTURA_MAXIMA_CELULA * pixelsPorPonto));
     let grade = this.calcularGrade(alturaLivre, alturaCelula);
     while (!fixa && grade.colunas < COLUNAS_MINIMAS && alturaCelula > ALTURA_MINIMA_CELULA) {
@@ -473,6 +480,11 @@ class Ascii {
     this.grade = criarAlvo(gl, this.colunas, this.linhas);
     this.ampliar(this.zoom, larguraTela / 2, alturaTela / 2);
     this.aoAjustar?.();
+  }
+
+  // Com menos linhas que isso o desenho vira blocos.
+  cabe(alturaCelula) {
+    return this.calcularGrade(this.alturaLivre, alturaCelula).linhas >= LINHAS_MINIMAS;
   }
 
   calcularGrade(alturaLivre, alturaCelula) {
@@ -573,14 +585,9 @@ function ligarTamanhoDasLetras(ascii, refazer) {
     #letras output:empty { display: none; }`;
   const grupo = document.createElement('div');
   grupo.id = 'letras';
-  // Sem meta viewport o celular encolhe a página inteira; os botões compensam para continuar tocáveis.
-  if (matchMedia('(pointer: coarse)').matches) {
-    grupo.style.zoom = Math.max(1, innerWidth / screen.width);
-  }
-
-  const atual = () => ascii.alturaEscolhida || Math.round(ascii.alturaCelula / ascii.pixelsPorPonto);
+  const atual = () => Math.round(ascii.alturaCelula / ascii.pixelsPorPonto);
   const vizinha = passo => (passo > 0
-    ? ALTURAS_DE_LETRA.find(altura => altura > atual())
+    ? ALTURAS_DE_LETRA.find(altura => altura > atual() && ascii.cabe(Math.round(altura * ascii.pixelsPorPonto)))
     : ALTURAS_DE_LETRA.findLast(altura => altura < atual()));
 
   let relogio;
@@ -604,7 +611,16 @@ function ligarTamanhoDasLetras(ascii, refazer) {
     botao.setAttribute('aria-label', nome);
     // Sem foco pelo ponteiro: as teclas de andar continuam com a página.
     botao.addEventListener('pointerdown', evento => evento.preventDefault());
-    botao.addEventListener('click', () => mudar(passo));
+    // O `click` só nasce do primeiro dedo: com outro andando, quem vale é o `pointerup`.
+    let dedo = null;
+    botao.addEventListener('pointerdown', evento => (dedo = evento.button === 0 ? evento.pointerId : null));
+    botao.addEventListener('pointerup', evento => {
+      if (evento.pointerId === dedo && document.elementFromPoint(evento.clientX, evento.clientY) === botao) {
+        mudar(passo);
+      }
+      dedo = null;
+    });
+    botao.addEventListener('click', evento => evento.detail === 0 && mudar(passo));   // teclado (Enter e espaço)
     return { botao, passo };
   });
   const aviso = document.createElement('output');

@@ -124,7 +124,39 @@ in vec3 vMundo;
 in vec3 vCor;
 flat in float vMaterial;
 uniform float envolver;
+uniform int recortar;             // 0: o personagem; 1: cenário; 2: árvores e moitas
+uniform vec3 centroDoPersonagem;
+
+// Quanto do fragmento some (0 a 1): um cone em volta da linha de visão, do olho até pouco antes do personagem, e,
+// para a vegetação, também tudo a menos de 6 m do olho (maior que qualquer copa: nunca se vê uma por dentro).
+float corte() {
+  vec3 d = vMundo - olho;
+  vec3 centro = centroDoPersonagem - olho;
+  float ate = length(centro);
+  vec3 frente = centro / ate;
+  float fundo = dot(d, frente);
+  float some = 0.;
+  if (fundo > 0. && fundo < ate - .35) {
+    vec3 lado = normalize(cross(frente, vec3(0, 1, 0)));
+    vec3 noPersonagem = d * (ate / fundo);
+    vec2 elipse = vec2(dot(noPersonagem, lado) / 1.1, dot(noPersonagem, cross(lado, frente)) / 1.55);
+    some = 1. - smoothstep(1., 1.45, length(elipse));
+  }
+  return recortar == 2 ? max(some, 1. - smoothstep(6., 7., length(d))) : some;
+}
+
+// Limiar do pontilhado (Bayer 4 x 4), um por célula de letra.
+float pontilhado() {
+  ivec2 c = ivec2(gl_FragCoord.xy / celulaTexels) & 3;
+  int x = c.x ^ c.y;
+  int valor = ((x & 1) << 3) | ((c.y & 1) << 2) | (x & 2) | ((c.y & 2) >> 1);
+  return (float(valor) + .5) / 16.;
+}
+
 void main() {
+  if (recortar > 0 && corte() > pontilhado()) {
+    discard;
+  }
   vec3 ate = olho - vMundo;
   float distancia = length(ate);
   vec3 normal = normalize(cross(dFdx(vMundo), dFdy(vMundo)));
