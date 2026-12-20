@@ -227,9 +227,11 @@ uniform sampler2D atlas;
 uniform ivec2 tamanhoGrade;
 uniform ivec2 tamanhoCelula;
 uniform ivec2 celulaNoAtlas;
+uniform ivec2 caixaNaTela;
 uniform vec2 origem;
 uniform float alturaTela;
 uniform float brilhoFundo;
+uniform float brilhoFundoEscuro;
 uniform bool divisaoExata;
 uniform float tintaDoGlifo[${TOTAL_GLIFOS}];
 out vec4 saida;
@@ -250,10 +252,18 @@ void main() {
   float tinta = texelFetch(atlas, ivec2(glifo * celulaNoAtlas.x, 0) + dentro * celulaNoAtlas / tamanhoCelula, 0).r;
 
   // Compensa a tinta que falta na célula. O limite divide os três canais, para não mudar o matiz.
-  float cobertura = brilhoFundo + (1. - brilhoFundo) * tintaDoGlifo[glifo];
+  // Célula escura leva fundo mais fundo, senão a letra some nela. Com os dois brilhos iguais, a conta não muda.
+  float maisForte = max(conteudo.r, max(conteudo.g, conteudo.b));
+  float fundo = brilhoFundo - (brilhoFundo - brilhoFundoEscuro) * (1. - smoothstep(.3, .75, maisForte));
+  float cobertura = fundo + (1. - fundo) * tintaDoGlifo[glifo];
   vec3 cor = conteudo.rgb / cobertura;
   cor /= max(1., max(cor.r, max(cor.g, cor.b)));
-  saida = vec4(cor * mix(brilhoFundo, 1., tinta), 1);
+  // A folga entre letras leva a média da caixa: separa as vizinhas sem abrir fileira escura.
+  if (caixaNaTela != tamanhoCelula && any(greaterThanEqual(dentro, caixaNaTela))) {
+    saida = vec4(cor * cobertura, 1);
+    return;
+  }
+  saida = vec4(cor * mix(fundo, 1., tinta), 1);
 }`;
 
 function criarPrograma(gl, shaderFragmentos) {
@@ -313,9 +323,16 @@ function criarAlvo(gl, largura, altura) {
   return { textura, framebuffer, largura, altura };
 }
 
+// A parte da célula que a letra ocupa. `respiro` é a fração da largura e da altura que sobra à direita e embaixo
+// (pelo menos 1 px onde não for zero), para letras vizinhas não encostarem.
+function caixaDaLetra(larguraCelula, alturaCelula, respiro) {
+  return [larguraCelula, alturaCelula].map((lado, i) => lado - (respiro[i] && Math.max(1, Math.round(lado * respiro[i]))));
+}
+
 // Desenha os 95 caracteres lado a lado e devolve a tinta de cada pixel, de 0 a 255.
 // Com `esticar`, as maiúsculas vão do topo à base da célula, para as fileiras de letras não deixarem faixas escuras.
-function rasterizarGlifos(larguraCelula, alturaCelula, esticar = false) {
+function rasterizarGlifos(larguraCelula, alturaCelula, esticar = false, respiro = [0, 0]) {
+  const [largura, alto] = caixaDaLetra(larguraCelula, alturaCelula, respiro);
   const canvas = document.createElement('canvas');
   canvas.width = larguraCelula * TOTAL_GLIFOS;
   canvas.height = alturaCelula;
@@ -329,19 +346,19 @@ function rasterizarGlifos(larguraCelula, alturaCelula, esticar = false) {
   const familia = 'Consolas, Menlo, "DejaVu Sans Mono", monospace';
   contexto.font = `bold 100px ${familia}`;
   const alturaDaMaiuscula = contexto.measureText('H').actualBoundingBoxAscent;
-  const tamanho = esticar ? alturaCelula * 100 / alturaDaMaiuscula : alturaCelula * 1.3;
+  const tamanho = esticar ? alto * 100 / alturaDaMaiuscula : alturaCelula * 1.3;
   contexto.font = `bold ${tamanho}px ${familia}`;
   contexto.lineWidth = alturaCelula * 0.04;
   contexto.lineJoin = 'round';
-  const estreitar = Math.min(1, larguraCelula / contexto.measureText('M').width);
-  const linhaDeBase = alturaCelula * (esticar ? 0.97 : 0.84);
+  const estreitar = Math.min(1, largura / contexto.measureText('M').width);
+  const linhaDeBase = alto * (esticar ? 0.97 : 0.84);
   for (let glifo = 0; glifo < TOTAL_GLIFOS; glifo++) {
     const caractere = String.fromCharCode(PRIMEIRO_GLIFO + glifo);
     contexto.save();
     contexto.beginPath();
-    contexto.rect(glifo * larguraCelula, 0, larguraCelula, alturaCelula);
+    contexto.rect(glifo * larguraCelula, 0, largura, alto);
     contexto.clip();
-    contexto.translate((glifo + 0.5) * larguraCelula, linhaDeBase);
+    contexto.translate(glifo * larguraCelula + largura / 2, linhaDeBase);
     contexto.scale(estreitar, 1);
     contexto.fillText(caractere, 0, 0);
     contexto.strokeText(caractere, 0, 0);
@@ -373,13 +390,15 @@ function medirTinta(pixels, larguraCelula, alturaCelula) {
 
 class Ascii {
   // opcoes: `materiais` (outra tabela, do mesmo tamanho), `brilhoFundo`, `saturacao`, `esticar` (letras que ocupam a altura
-  // inteira da célula) e `divisaoExata` (corrige a fileira escura das células cuja altura não é potência de 2).
+  // inteira da célula), `respiro` (ver rasterizarGlifos) e `divisaoExata` (corrige a fileira escura das células cuja altura não é potência de 2).
   constructor(gl, proporcao, opcoes = {}) {
     this.gl = gl;
     this.proporcao = proporcao;
     this.materiais = opcoes.materiais ?? MATERIAIS;
     this.esticar = opcoes.esticar ?? false;
+    this.respiro = opcoes.respiro ?? [0, 0];
     this.brilhoFundo = opcoes.brilhoFundo ?? 0.39;
+    this.brilhoFundoEscuro = opcoes.brilhoFundoEscuro;
     this.saturacao = opcoes.saturacao ?? 1.15;
     this.divisaoExata = opcoes.divisaoExata ?? false;
     this.zoom = 1;
@@ -399,7 +418,7 @@ class Ascii {
     const programa = this.programaGrade;
 
     // As formas são medidas em um tamanho fixo, para a escolha do glifo não depender da janela.
-    const { zonas } = medirTinta(rasterizarGlifos(20, 32, this.esticar), 20, 32);
+    const { zonas } = medirTinta(rasterizarGlifos(20, 32, this.esticar, this.respiro), 20, 32);
     const zonasA = zonas.filter((_, i) => i % 6 < 3);
     const zonasB = zonas.filter((_, i) => i % 6 >= 3);
 
@@ -479,8 +498,11 @@ class Ascii {
     const largura = this.larguraCelula * escala;
     const altura = this.alturaCelula * escala;
     this.celulaNoAtlas = [largura, altura];
-    const pixels = rasterizarGlifos(largura, altura, this.esticar);
-    this.tintaDoGlifo = medirTinta(pixels, largura, altura).total;
+    const pixels = rasterizarGlifos(largura, altura, this.esticar, this.respiro);
+    // A tinta é medida só dentro da caixa da letra: a folga é pintada à parte, com a cor média.
+    const [caixaLargura, caixaAltura] = caixaDaLetra(largura, altura, this.respiro);
+    this.tintaDoGlifo = medirTinta(pixels, largura, altura).total.map(tinta => tinta * (largura * altura) / (caixaLargura * caixaAltura));
+    this.caixaNaTela = caixaDaLetra(this.larguraCelula, this.alturaCelula, this.respiro).map(lado => lado * novoZoom);
     gl.bindTexture(gl.TEXTURE_2D, this.atlas);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, largura * TOTAL_GLIFOS, altura, 0, gl.RED, gl.UNSIGNED_BYTE, pixels);
@@ -525,9 +547,11 @@ class Ascii {
     gl.uniform2i(programaTela.local('tamanhoGrade'), this.colunas, this.linhas);
     gl.uniform2i(programaTela.local('tamanhoCelula'), this.larguraCelula * this.zoom, this.alturaCelula * this.zoom);
     gl.uniform2iv(programaTela.local('celulaNoAtlas'), this.celulaNoAtlas);
+    gl.uniform2iv(programaTela.local('caixaNaTela'), this.caixaNaTela);
     gl.uniform2f(programaTela.local('origem'), Math.round(this.x), Math.round(this.y));
     gl.uniform1f(programaTela.local('alturaTela'), this.alturaTela);
     gl.uniform1f(programaTela.local('brilhoFundo'), this.brilhoFundo);
+    gl.uniform1f(programaTela.local('brilhoFundoEscuro'), this.brilhoFundoEscuro ?? this.brilhoFundo);
     gl.uniform1i(programaTela.local('divisaoExata'), this.divisaoExata || this.alturaEscolhida > 0);
     gl.uniform1fv(programaTela.local('tintaDoGlifo'), this.tintaDoGlifo);
     gl.drawArrays(gl.TRIANGLES, 0, 3);

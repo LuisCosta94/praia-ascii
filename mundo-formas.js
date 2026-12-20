@@ -155,7 +155,7 @@ const PEDRAS = [
   { x: -9, z: 3.2, r: 0.5, h: 0.4, s: 8, cor: 0 },
   { x: 5.1, z: 22.6, r: 0.8, h: 0.75, s: 9, cor: 1 },
   { x: 10.8, z: 24.2, r: 0.6, h: 0.5, s: 10, cor: 0 },
-  { x: 14.6, z: 22.4, r: 1.1, h: 1.0, s: 11, cor: 0 },
+  { x: 17.8, z: 21.8, r: 1.1, h: 1.0, s: 11, cor: 0 },
   { x: 18, z: 27, r: 0.5, h: 0.45, s: 12, cor: 1 },
   { x: -3, z: 29, r: 0.7, h: 0.6, s: 13, cor: 0 },
   { x: 22, z: 32, r: 0.9, h: 0.8, s: 14, cor: 1 },
@@ -777,20 +777,24 @@ function construirPersonagem() {
     return malha;
   };
   return {
-    // Origem na cintura: cintura estreita, peito largo, ombros arredondados e pescoço.
+    // Origem na cintura: cintura estreita, peito largo, ombros em bola e pescoço à mostra.
     torso: feita(m => {
-      m.cilindro(0, 0, 0, 0.17, 0.225, 0.38, 10, C.blusa, O, 0, 0.62);
-      m.cilindro(0, 0.38, 0, 0.225, 0.255, 0.22, 10, C.blusa, O, 0, 0.52);
-      esferoide(m, -0.275, 0.55, 0, 0.075, 0.075, 0.075, 1, 0, 2, C.blusa, O);
-      esferoide(m, 0.275, 0.55, 0, 0.075, 0.075, 0.075, 2, 0, 2, C.blusa, O);
-      m.cilindro(0, 0.58, 0, 0.055, 0.05, 0.08, 8, C.pele, O);
+      m.cilindro(0, 0, 0, 0.155, 0.21, 0.36, 10, C.blusa, O, 0, 0.62);
+      m.cilindro(0, 0.36, 0, 0.21, 0.27, 0.20, 10, C.blusa, O, 0, 0.52);
+      m.cilindro(0, 0.56, 0, 0.27, 0.12, 0.06, 10, C.blusa, O, 0, 0.52);                 // ombros caídos
+      esferoide(m, -0.27, 0.53, 0, 0.09, 0.09, 0.09, 1, 0, 2, C.blusa, O);
+      esferoide(m, 0.27, 0.53, 0, 0.09, 0.09, 0.09, 2, 0, 2, C.blusa, O);
+      m.cilindro(0, 0.60, 0, 0.055, 0.05, 0.09, 8, C.pele, O);
     }),
-    quadril: feita(m => m.cilindro(0, -0.14, 0, 0.21, 0.19, 0.24, 10, C.calca, O, 0, 0.62)),
+    quadril: feita(m => {
+      m.cilindro(0, -0.04, 0, 0.215, 0.158, 0.14, 10, C.calca, O, 0, 0.66);
+      m.cilindro(0, -0.15, 0, 0.19, 0.215, 0.11, 10, C.calca, O, 0, 0.66);
+    }),
     cabeca: feita(m => {
-      esferoide(m, 0, 0.17, 0, 0.16, 0.185, 0.16, 5, 0.02, 2, C.pele, O);
-      m.cilindro(0, 0.28, 0, 0.33, 0.30, 0.04, 12, C.chapeu, O);                       // aba
-      m.cilindro(0, 0.30, 0, 0.19, 0.16, 0.16, 10, C.chapeu, O);
-      m.cilindro(0, 0.30, 0, 0.195, 0.19, 0.045, 10, C.faixa, O);
+      esferoide(m, 0, 0.18, 0, 0.165, 0.19, 0.165, 5, 0, 2, C.pele, O);
+      m.cilindro(0, 0.29, 0, 0.27, 0.25, 0.035, 14, C.chapeu, O);                       // aba
+      esferoide(m, 0, 0.32, 0, 0.175, 0.15, 0.175, 6, 0, 2, C.chapeu, O, 0, 0.05);      // copa redonda
+      m.cilindro(0, 0.32, 0, 0.18, 0.172, 0.045, 14, C.faixa, O);
     }),
     braco: feita(m => m.cilindro(0, -0.34, 0, 0.05, 0.062, 0.34, 8, C.blusa, O)),
     antebraco: feita(m => {

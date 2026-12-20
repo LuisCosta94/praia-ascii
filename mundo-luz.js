@@ -5,18 +5,20 @@
 // Rotação do céu em torno do eixo vertical, em radianos por segundo (0,07 grau por s: cerca de 0,8% da largura da tela em 10 s).
 const VENTO_DAS_NUVENS = 0.0011;
 
-// Letras do mundo: só maiúsculas e algarismos, que ocupam a célula inteira (sem descendentes), para as fileiras
-// formarem uma superfície contínua. Mesma ordem e significado de MATERIAIS em ascii.js; densidade em fração do glifo '@'.
+// Letras do mundo: só maiúsculas, algarismos e símbolos sem descendente, que ocupam a caixa inteira. Cada material tem
+// formas próprias (diagonais no céu, algarismos redondos na areia, barras na água) para se distinguir pela textura, e as
+// listas misturam letras pesadas em cima e embaixo, para não abrir fileiras. O sorteio alto varia a letra entre vizinhas.
+// Mesma ordem e significado de MATERIAIS em ascii.js; densidade em fração do glifo '@'.
 const MATERIAIS_MUNDO = [
-  { nome: 'água', glifos: 'ZESXKVUA', densidade: [0.80, 0.90], luz: [0.57, 0.74], forma: 0.8, sorteio: 0.02 },
-  { nome: 'espuma', glifos: 'MWN8B&0@#DRO', densidade: [0.92, 1.00], luz: [0.75, 1.00], forma: 0.8, sorteio: 0.12 },
-  { nome: 'céu', glifos: 'XKHEZ', densidade: [0.80, 0.88], luz: [0.45, 0.85], forma: 0.7, sorteio: 0.12 },
-  { nome: 'nuvem', glifos: 'HDRB8&OQ0#M', densidade: [0.84, 0.98], luz: [0.62, 0.98], forma: 1.0, sorteio: 0.12 },
-  { nome: 'areia molhável', glifos: 'AKXHEZ5S', densidade: [0.80, 0.90], luz: [0.50, 0.92], forma: 0.9, sorteio: 0.24 },
-  { nome: 'areia seca', glifos: 'AKXHEZ5S', densidade: [0.80, 0.90], luz: [0.50, 0.92], forma: 0.9, sorteio: 0.24 },
-  { nome: 'sombra', glifos: 'ZSVEUXA', densidade: [0.72, 0.84], luz: [0.35, 0.60], forma: 0.9, sorteio: 0.14 },
-  { nome: 'rocha', glifos: '#%&BHKRX8/|LT7VAD', densidade: [0.55, 0.93], luz: [0.10, 0.75], forma: 1.3, sorteio: 0.14 },
-  { nome: 'planta', glifos: '&%8S6G93$WMNHB0QD', densidade: [0.60, 0.95], luz: [0.20, 0.80], forma: 1.3, sorteio: 0.16 },
+  { nome: 'água', glifos: 'ZSNEVW2XKAU5', densidade: [0.66, 0.86], luz: [0.57, 0.74], forma: 0.8, sorteio: 0.5 },
+  { nome: 'espuma', glifos: 'OQ08@GCDMW&', densidade: [0.80, 1.00], luz: [0.75, 1.00], forma: 0.8, sorteio: 0.4 },
+  { nome: 'céu', glifos: 'VYXKA7LJ4UTC', densidade: [0.55, 0.82], luz: [0.45, 0.85], forma: 0.7, sorteio: 0.6 },
+  { nome: 'nuvem', glifos: 'O0QC@G8DU69', densidade: [0.66, 0.96], luz: [0.62, 0.98], forma: 1.0, sorteio: 0.5 },
+  { nome: 'areia molhável', glifos: '5S2374AXJ9GZ', densidade: [0.56, 0.80], luz: [0.50, 0.92], forma: 0.9, sorteio: 0.6 },
+  { nome: 'areia seca', glifos: '5S2374AXJ9GZ', densidade: [0.56, 0.80], luz: [0.50, 0.92], forma: 0.9, sorteio: 0.6 },
+  { nome: 'sombra', glifos: 'ZSVEUXCJA', densidade: [0.55, 0.82], luz: [0.35, 0.60], forma: 0.9, sorteio: 0.4 },
+  { nome: 'rocha', glifos: '#%&BHKRPF4DEXA7L', densidade: [0.55, 0.95], luz: [0.10, 0.75], forma: 1.3, sorteio: 0.3 },
+  { nome: 'planta', glifos: '&%8S6G9$WM@', densidade: [0.55, 0.95], luz: [0.20, 0.80], forma: 1.3, sorteio: 0.3 },
   { nome: 'objeto', glifos: 'HMNI/\\TLAE', densidade: [0.45, 1.00], luz: [0.25, 0.85], forma: 1.6, sorteio: 0.00 },
   { nome: 'personagem', glifos: 'HMNWB8#&@', densidade: [0.78, 1.00], luz: [0.25, 0.90], forma: 1.6, sorteio: 0.00 },
 ];
@@ -136,6 +138,12 @@ void main() {
   vec3 corDaSombra = vMaterial == 7. ? vec3(.46, .42, .56) : vMaterial == 8. ? vec3(.66, .70, .62) : vMaterial == 10. ? vec3(.62, .62, .78) : vec3(.52, .56, .80);
   float suavidade = vMaterial == 8. ? .26 : vMaterial == 7. ? .10 : vMaterial == 10. ? .30 : 0.;
   vec3 cor = bandas(albedo, luz, corDaSombra, suavidade);
+  if (vMaterial == 7.) {
+    // Veios quase deitados, presos ao mundo, que clareiam as faces na sombra: sem eles viram uma chapa escura.
+    float ao_longo = dot(vMundo.xz, vec2(.9, .6));
+    float veio = smoothstep(.56, .74, ruido(vec2(ao_longo * .8, vMundo.y * 3.2 + 1.6 * ruido(vMundo.xz * 1.3))));
+    cor = mix(cor, cor * 1.4 + vec3(.07, .06, .07), veio * (1. - smoothstep(.0, .5, luz)));
+  }
   cor = nevoa(cor, distancia);
   emitir(cor, cor, vMaterial);
 }`;
@@ -426,8 +434,9 @@ void main() {
   }
 
   vec4 c = CUMULOS[quem];
-  float borda = (fbm(ponto * 70.) - .5) * .010;
-  float densidade = 1. - smoothstep(-.002, .004, melhor + borda);
+  // Borda pouco recortada e larga o bastante para as células do contorno saírem meio nuvem, meio céu.
+  float borda = (fbm(ponto * 45.) - .5) * .005;
+  float densidade = 1. - smoothstep(-.006, .009, melhor + borda);
   float e = .0025;
   vec2 gradiente = vec2(massa(ponto + vec2(e, 0), c, quem) - massa(ponto - vec2(e, 0), c, quem),
                         massa(ponto + vec2(0, e), c, quem) - massa(ponto - vec2(0, e), c, quem));

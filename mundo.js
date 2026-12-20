@@ -4,7 +4,7 @@
 
 // ---------- estado: personagem, câmera, entrada ----------
 const J = { x: 0, z: 0, vx: 0, vz: 0, rumo: 0, fase: 0, anda: 0, corre: 0, tempo: 0, distanciaDoPasso: 0, lado: 1 };
-const CAMERA = { yaw: 0, el: 15 * GRAUS, zoom: 1, sobe: 0, alvoYaw: 0, alvoEl: 15 * GRAUS, alvoZoom: 1, distanciaLivre: 99, campo: 48 * GRAUS };
+const CAMERA = { yaw: 0, el: 15 * GRAUS, zoom: 1, sobe: 0, restricoes: [], alvoYaw: 0, alvoEl: 15 * GRAUS, alvoZoom: 1, distanciaLivre: 99, campo: 48 * GRAUS };
 const ENTRADA = { teclas: new Set(), joystick: { x: 0, y: 0 }, correr: false, moveu: false, toque: false, dedoDoJoystick: null, arrasto: null };
 const VELOCIDADE = { anda: 1.9, corre: 3.4 };
 const CICLO_DO_PASSO = { anda: 0.75, corre: 0.52 };
@@ -82,6 +82,12 @@ function passo(dt) {
       novoX += para[0] * (-folga + 0.01);
       novoZ += para[1] * (-folga + 0.01);
     }
+    // Numa quina as correções se somam para lados diferentes: o quadro anda no máximo o que a velocidade permite e 2 cm.
+    // Quem já está dentro de um sólido fica livre do limite, para conseguir sair.
+    const maximo = sdfLivre(J.x, J.z) >= 0 ? Math.hypot(J.vx, J.vz) * dt + 0.02 : Infinity;
+    const proporcao = Math.min(1, maximo / Math.hypot(novoX - J.x, novoZ - J.z));
+    novoX = misturar(J.x, novoX, proporcao);
+    novoZ = misturar(J.z, novoZ, proporcao);
     if (sdfLivre(novoX, novoZ) < 0) {
       novoX = J.x;
       novoZ = J.z;
@@ -167,7 +173,8 @@ function poseDoPersonagem(partes) {
   const braco = (x, sinal) => {
     const ombro = multiplicar(tronco, transladar(x, 0.57, 0));
     const folga = (x > 0 ? -0.05 : 0.05) * (1 - andar);
-    const superior = multiplicar(ombro, balancar(-sinal * passoDosBracos + folga));
+    // Braço um pouco aberto, para se ver o vão entre ele e o corpo.
+    const superior = multiplicar(multiplicar(ombro, girarZ(Math.sign(x) * 0.17)), balancar(-sinal * passoDosBracos + folga));
     const dobraCotovelo = cotovelo * (0.6 + 0.4 * Math.max(0, -sinal)) + 0.12;
     const antebraco = multiplicar(multiplicar(superior, transladar(0, -0.34, 0)), balancar(dobraCotovelo));
     return [parte('braco', superior), parte('antebraco', antebraco)];
@@ -179,16 +186,19 @@ function poseDoPersonagem(partes) {
     parte('cabeca', cabeca),
     ...perna(-0.115, esquerda, esquerda),
     ...perna(0.115, direita, direita),
-    ...braco(-0.31, esquerda),
-    ...braco(0.31, direita),
+    ...braco(-0.32, esquerda),
+    ...braco(0.32, direita),
   ];
 }
 
 // ---------- câmera ----------
 const CAMERA_MINIMA = 1.8;                       // abaixo disto o personagem some, em vez de ocupar a tela
+// Por quanto tempo um obstáculo continua valendo depois de sair do raio. Sem isso, cada saliência do penhasco que
+// passa atrás do personagem encurta a câmera e a solta de novo, como um zoom pulsando.
+const MEMORIA_DA_CAMERA = 4;
 
 // Anda do personagem à câmera e devolve a distância livre: a maior em que o raio não cruza a malha
-// e a própria câmera fica a 30 cm dela.
+// e a própria câmera fica a 30 cm dela. Sem lugar livre, devolve 30 cm: melhor colada (e o personagem some) que dentro.
 function distanciaLivreDaCamera(distancia, elevacao = elevacaoDaCamera()) {
   const alvo = alvoDaCamera();
   const direcao = direcaoDaCamera(elevacao);
@@ -204,7 +214,7 @@ function distanciaLivreDaCamera(distancia, elevacao = elevacaoDaCamera()) {
       livre = t;
     }
   }
-  return livre === 0.3 ? CAMERA_MINIMA : Math.max(CAMERA_MINIMA, livre);
+  return livre;
 }
 
 function raioBate(x, y, z) {
@@ -250,15 +260,28 @@ function distanciaDaCamera(campo) {
   return 6.3 / Math.tan(campo / 2) * CAMERA.zoom;      // personagem com cerca de 15% da altura da tela
 }
 
-// Sobe para escapar do obstáculo e, se não houver saída, encurta rápido; volta devagar (2,5 por s).
+// Sobe para escapar do obstáculo e, se não houver saída, encurta. Vale a pior restrição dos últimos segundos com a
+// mesma vista, e a câmera vai até ela suavemente; o corte é seco só quando o olho entraria em um sólido.
 function encurtarCameraAteObstaculo(dt) {
   const pedida = distanciaDaCamera(CAMERA.campo);
-  const sobe = subidaDaCamera(pedida);
-  CAMERA.sobe += (sobe - CAMERA.sobe) * (1 - Math.exp(-dt * (sobe > CAMERA.sobe ? 12 : 2)));
+  const agora = { tempo: J.tempo, yaw: CAMERA.yaw, el: CAMERA.el, sobe: subidaDaCamera(pedida), livre: Infinity };
+  CAMERA.restricoes = CAMERA.restricoes.filter(r => agora.tempo - r.tempo < MEMORIA_DA_CAMERA && Math.abs(r.yaw - agora.yaw) < 0.2 && Math.abs(r.el - agora.el) < 0.05);
+  CAMERA.restricoes.push(agora);
+  const sobe = Math.max(...CAMERA.restricoes.map(r => r.sobe));
   const livre = distanciaLivreDaCamera(pedida, CAMERA.el + sobe);
-  const velocidade = livre < CAMERA.distanciaLivre ? 40 : 2.5;
-  CAMERA.distanciaLivre += (livre - CAMERA.distanciaLivre) * (1 - Math.exp(-dt * velocidade));
-  CAMERA.distanciaLivre = Math.min(CAMERA.distanciaLivre, pedida);
+  if (livre < pedida - 0.2) {
+    agora.livre = livre;
+  }
+  const alvo = Math.min(pedida, ...CAMERA.restricoes.map(r => r.livre));
+  const aproximar = (valor, ate, velocidade) => valor + (ate - valor) * (1 - Math.exp(-dt * velocidade));
+  CAMERA.sobe = aproximar(CAMERA.sobe, sobe, sobe > CAMERA.sobe ? 4 : 1.5);
+  CAMERA.distanciaLivre = Math.min(pedida, aproximar(CAMERA.distanciaLivre, alvo, alvo < CAMERA.distanciaLivre ? 4 : 2.5));
+  // Recua só o necessário para o olho sair do sólido; o resto do caminho até o alvo continua suave.
+  const direcao = direcaoDaCamera();
+  const alvoDoOlhar = alvoDaCamera();
+  while (CAMERA.distanciaLivre > 0.3 && raioBate(...alvoDoOlhar.map((valor, i) => valor + direcao[i] * CAMERA.distanciaLivre))) {
+    CAMERA.distanciaLivre -= 0.15;
+  }
 }
 
 function camera(aspecto, campo) {
@@ -356,7 +379,7 @@ async function iniciar() {
   const vaoVazio = gl.createVertexArray();
   const texturaDasNuvens = pintarNuvens(gl, programas.nuvens, vaoVazio);
 
-  const ascii = new Ascii(gl, 1, { materiais: MATERIAIS_MUNDO, esticar: true, brilhoFundo: 0.5, saturacao: 1.0, divisaoExata: true });
+  const ascii = new Ascii(gl, 1, { materiais: MATERIAIS_MUNDO, esticar: true, respiro: [0.25, 0.14], brilhoFundo: 0.46, brilhoFundoEscuro: 0.14, saturacao: 1.0, divisaoExata: true });
   ascii.cobrirTela = true;
   const nivelInicial = Math.max(0, NIVEIS_DE_QUALIDADE.findIndex(n => n.altura >= Number(parametros.get('celula') ?? 0)));
   const controle = new ControleDeQualidade(nivelInicial);
