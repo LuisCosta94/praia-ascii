@@ -1,7 +1,8 @@
 // Transforma qualquer textura de cena em caracteres ASCII coloridos.
 // Contrato da textura: RGBA8 de qualquer tamanho, linha 0 no topo, RGB = cor, A = material / 15.
 // Entre 0 (água) e 1 (espuma), a fração diz quanto da água é espuma.
-// A cor vem da textura `cena`; a letra vem de `forma`, a mesma cena com o tempo em degraus por célula.
+// A cor vem da textura `cena`; a letra e o material vêm de `forma`, a mesma cena com o tempo em degraus por célula.
+// O sorteio que dá textura às áreas lisas é por célula da tela, não por ponto da cena: as letras ficam paradas.
 
 const PRIMEIRO_GLIFO = 32;
 const TOTAL_GLIFOS = 95;
@@ -61,7 +62,6 @@ uniform vec3 zonasGlifoB[GLIFOS];
 uniform int materiaisDoGlifo[GLIFOS];
 uniform vec3 densidadeEForma[MATERIAIS];
 uniform vec3 luzESorteio[MATERIAIS];
-uniform bool modoMundo;
 out vec4 saida;
 
 float luminosidade(vec3 cor) {
@@ -95,7 +95,6 @@ void main() {
     contagem[m] = 0;
   }
   int paradas = 0;
-  float sorteioMundo = 0.;
   float somaEspuma = 0.;
   for (int j = 0; j < LINHAS; j++) {
     for (int i = 0; i < COLUNAS; i++) {
@@ -105,9 +104,6 @@ void main() {
       int material = int(amostra.a * 15. + .5);
       vec4 corAmostra = texelFetch(cena, ivec2(ponto), 0);
       cores[j * COLUNAS + i] = corAmostra.rgb;
-      if (i == COLUNAS / 2 && j == LINHAS / 2) {
-        sorteioMundo = corAmostra.a;
-      }
       coresForma[j * COLUNAS + i] = amostra.rgb;
       materiais[j * COLUNAS + i] = material;
       if (material <= ESPUMA) {
@@ -202,8 +198,7 @@ void main() {
     vec3 erroB = zonasGlifoB[g] - mediaGlifo - alvoB;
     float erro = 12. * erroDensidade * erroDensidade;
     erro += contraste * (dot(erroA, erroA) + dot(erroB, erroB));
-    vec2 semente = modoMundo ? vec2(sorteioMundo * 997., 31.) : vec2(celula);
-    erro += luz.z * acaso(semente + vec2(g * 7, g * 13));
+    erro += luz.z * acaso(vec2(celula) + vec2(g * 7, g * 13));
     if (material == 0) {
       // Cada glifo perde força aos poucos conforme a célula se afasta da lista dele.
       bool glifoDeEspuma = (materiaisDoGlifo[g] >> ESPUMA & 1) == 1;
@@ -371,7 +366,6 @@ class Ascii {
     this.zoom = 1;
     this.alturaCelulaFixa = 0;
     this.cobrirTela = false;
-    this.modoMundo = false;
     this.x = 0;
     this.y = 0;
     this.programaGrade = criarPrograma(gl, SHADER_GRADE);
@@ -480,7 +474,6 @@ class Ascii {
     programaGrade.ligarTextura('forma', forma.textura, 1);
     gl.uniform2f(programaGrade.local('tamanhoCena'), cena.largura, cena.altura);
     gl.uniform2i(programaGrade.local('tamanhoGrade'), this.colunas, this.linhas);
-    gl.uniform1i(programaGrade.local('modoMundo'), this.modoMundo ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     const programaTela = this.programaTela;
