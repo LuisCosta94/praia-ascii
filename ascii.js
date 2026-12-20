@@ -11,6 +11,9 @@ const COLUNAS_MINIMAS = 240;
 const ALTURA_MAXIMA_CELULA = 8;
 const ALTURA_MINIMA_CELULA = 4;
 const ZOOM_MAXIMO = 8;
+// Alturas de célula que a pessoa pode escolher, em pixels CSS.
+const ALTURAS_DE_LETRA = [4, 5, 6, 8, 10, 12, 16, 20, 24];
+const AVISO_MS = 1000;
 
 // A posição na lista é o número do material. Do 5 em diante, o material é parado.
 // densidade: tinta mínima e máxima, em que 1 é o glifo mais cheio.
@@ -223,6 +226,7 @@ uniform sampler2D grade;
 uniform sampler2D atlas;
 uniform ivec2 tamanhoGrade;
 uniform ivec2 tamanhoCelula;
+uniform ivec2 celulaNoAtlas;
 uniform vec2 origem;
 uniform float alturaTela;
 uniform float brilhoFundo;
@@ -243,7 +247,7 @@ void main() {
   vec4 conteudo = texelFetch(grade, celula, 0);
   int glifo = int(conteudo.a * 255. + .5);
   ivec2 dentro = ponto - celula * tamanhoCelula;
-  float tinta = texelFetch(atlas, ivec2(glifo * tamanhoCelula.x, 0) + dentro, 0).r;
+  float tinta = texelFetch(atlas, ivec2(glifo * celulaNoAtlas.x, 0) + dentro * celulaNoAtlas / tamanhoCelula, 0).r;
 
   // Compensa a tinta que falta na célula. O limite divide os três canais, para não mudar o matiz.
   float cobertura = brilhoFundo + (1. - brilhoFundo) * tintaDoGlifo[glifo];
@@ -380,6 +384,7 @@ class Ascii {
     this.divisaoExata = opcoes.divisaoExata ?? false;
     this.zoom = 1;
     this.alturaCelulaFixa = 0;
+    this.alturaEscolhida = 0;   // pela pessoa, em pixels CSS; vale mais que a fixa e que o mínimo de colunas
     this.cobrirTela = false;
     this.x = 0;
     this.y = 0;
@@ -433,13 +438,14 @@ class Ascii {
       this.proporcao = larguraTela / alturaTela;
     }
     const alturaLivre = Math.min(alturaTela, larguraTela / this.proporcao);
-    let alturaCelula = this.alturaCelulaFixa || Math.max(ALTURA_MINIMA_CELULA, Math.round(ALTURA_MAXIMA_CELULA * pixelsPorPonto));
+    const fixa = Math.round(this.alturaEscolhida * pixelsPorPonto) || this.alturaCelulaFixa;
+    let alturaCelula = fixa || Math.max(ALTURA_MINIMA_CELULA, Math.round(ALTURA_MAXIMA_CELULA * pixelsPorPonto));
     let grade = this.calcularGrade(alturaLivre, alturaCelula);
-    while (!this.alturaCelulaFixa && grade.colunas < COLUNAS_MINIMAS && alturaCelula > ALTURA_MINIMA_CELULA) {
+    while (!fixa && grade.colunas < COLUNAS_MINIMAS && alturaCelula > ALTURA_MINIMA_CELULA) {
       alturaCelula--;
       grade = this.calcularGrade(alturaLivre, alturaCelula);
     }
-    Object.assign(this, grade, { larguraTela, alturaTela });
+    Object.assign(this, grade, { larguraTela, alturaTela, pixelsPorPonto });
 
     if (this.grade) {
       gl.deleteTexture(this.grade.textura);
@@ -447,6 +453,7 @@ class Ascii {
     }
     this.grade = criarAlvo(gl, this.colunas, this.linhas);
     this.ampliar(this.zoom, larguraTela / 2, alturaTela / 2);
+    this.aoAjustar?.();
   }
 
   calcularGrade(alturaLivre, alturaCelula) {
@@ -466,8 +473,12 @@ class Ascii {
     this.zoom = novoZoom;
 
     // Redesenhar as letras no tamanho final mantém as bordas nítidas.
-    const largura = this.larguraCelula * novoZoom;
-    const altura = this.alturaCelula * novoZoom;
+    // Letra grande e muito ampliada não cabe em uma textura: o atlas fica menor e o shader o estica.
+    const cabe = Math.floor(Math.min(32767, gl.getParameter(gl.MAX_TEXTURE_SIZE)) / (this.larguraCelula * TOTAL_GLIFOS));
+    const escala = Math.min(novoZoom, cabe);
+    const largura = this.larguraCelula * escala;
+    const altura = this.alturaCelula * escala;
+    this.celulaNoAtlas = [largura, altura];
     const pixels = rasterizarGlifos(largura, altura, this.esticar);
     this.tintaDoGlifo = medirTinta(pixels, largura, altura).total;
     gl.bindTexture(gl.TEXTURE_2D, this.atlas);
@@ -513,11 +524,79 @@ class Ascii {
     programaTela.ligarTextura('atlas', this.atlas, 1);
     gl.uniform2i(programaTela.local('tamanhoGrade'), this.colunas, this.linhas);
     gl.uniform2i(programaTela.local('tamanhoCelula'), this.larguraCelula * this.zoom, this.alturaCelula * this.zoom);
+    gl.uniform2iv(programaTela.local('celulaNoAtlas'), this.celulaNoAtlas);
     gl.uniform2f(programaTela.local('origem'), Math.round(this.x), Math.round(this.y));
     gl.uniform1f(programaTela.local('alturaTela'), this.alturaTela);
     gl.uniform1f(programaTela.local('brilhoFundo'), this.brilhoFundo);
-    gl.uniform1i(programaTela.local('divisaoExata'), this.divisaoExata);
+    gl.uniform1i(programaTela.local('divisaoExata'), this.divisaoExata || this.alturaEscolhida > 0);
     gl.uniform1fv(programaTela.local('tintaDoGlifo'), this.tintaDoGlifo);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
+}
+
+// Teclas [ e ] e botões A− e A+. `refazer` é da página: remonta a grade com `ascii.alturaEscolhida`.
+function ligarTamanhoDasLetras(ascii, refazer) {
+  const estilo = document.createElement('style');
+  estilo.textContent = `
+    #letras { position: fixed; top: env(safe-area-inset-top, 0px); right: env(safe-area-inset-right, 0px); z-index: 3;
+      display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; width: 92px; padding: 4px; }
+    #letras button { width: 44px; height: 44px; padding: 0; border: 1px solid rgba(255, 255, 255, .35); border-radius: 8px;
+      background: rgba(6, 10, 16, .45); color: rgba(255, 255, 255, .85); font: 600 15px sans-serif; cursor: pointer;
+      touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+    #letras button:disabled { opacity: .35; cursor: default; }
+    #letras output { padding: 4px 8px; border-radius: 8px; background: rgba(6, 10, 16, .65); color: white;
+      font: 13px sans-serif; white-space: nowrap; }
+    #letras output:empty { display: none; }`;
+  const grupo = document.createElement('div');
+  grupo.id = 'letras';
+  // Sem meta viewport o celular encolhe a página inteira; os botões compensam para continuar tocáveis.
+  if (matchMedia('(pointer: coarse)').matches) {
+    grupo.style.zoom = Math.max(1, innerWidth / screen.width);
+  }
+
+  const atual = () => ascii.alturaEscolhida || Math.round(ascii.alturaCelula / ascii.pixelsPorPonto);
+  const vizinha = passo => (passo > 0
+    ? ALTURAS_DE_LETRA.find(altura => altura > atual())
+    : ALTURAS_DE_LETRA.findLast(altura => altura < atual()));
+
+  let relogio;
+  const mudar = passo => {
+    const altura = vizinha(passo);
+    if (!altura) {
+      return;
+    }
+    ascii.alturaEscolhida = altura;
+    refazer();
+    aviso.textContent = `${altura} px, ${ascii.colunas} x ${ascii.linhas}`;
+    clearTimeout(relogio);
+    relogio = setTimeout(() => (aviso.textContent = ''), AVISO_MS);
+  };
+
+  const botoes = [[-1, 'A−', 'Diminuir as letras', '['], [1, 'A+', 'Aumentar as letras', ']']].map(([passo, texto, nome, tecla]) => {
+    const botao = document.createElement('button');
+    botao.type = 'button';
+    botao.textContent = texto;
+    botao.title = `${nome} (tecla ${tecla})`;
+    botao.setAttribute('aria-label', nome);
+    // Sem foco pelo ponteiro: as teclas de andar continuam com a página.
+    botao.addEventListener('pointerdown', evento => evento.preventDefault());
+    botao.addEventListener('click', () => mudar(passo));
+    return { botao, passo };
+  });
+  const aviso = document.createElement('output');
+  grupo.append(...botoes.map(({ botao }) => botao), aviso);
+  document.body.append(estilo, grupo);
+
+  addEventListener('keydown', evento => {
+    const passo = { '[': -1, ']': 1 }[evento.key];
+    // Há teclados em que o colchete sai com AltGr, que o Windows anuncia como Ctrl.
+    if (!passo || evento.metaKey || (evento.ctrlKey && !evento.getModifierState('AltGraph'))) {
+      return;
+    }
+    evento.preventDefault();
+    mudar(passo);
+  });
+
+  ascii.aoAjustar = () => botoes.forEach(({ botao, passo }) => (botao.disabled = !vizinha(passo)));
+  ascii.aoAjustar();
 }

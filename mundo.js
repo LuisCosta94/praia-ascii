@@ -372,8 +372,12 @@ async function iniciar() {
 
   function ajustar() {
     dpr = Math.min(devicePixelRatio, 3);
-    tela.width = Math.round(innerWidth * dpr);
-    tela.height = Math.round(innerHeight * dpr);
+    // Escrever o tamanho apaga o canvas, mesmo sem mudança: só quando muda, para não piscar preto.
+    const [larguraTela, alturaTela] = [Math.round(innerWidth * dpr), Math.round(innerHeight * dpr)];
+    if (tela.width !== larguraTela || tela.height !== alturaTela) {
+      tela.width = larguraTela;
+      tela.height = alturaTela;
+    }
     tela.style.width = `${innerWidth}px`;
     tela.style.height = `${innerHeight}px`;
     ascii.alturaCelulaFixa = Math.round(controle.qualidade.altura * dpr);
@@ -406,6 +410,11 @@ async function iniciar() {
   }
   ajustar();
   addEventListener('resize', ajustar);
+  // A escolha da pessoa vale mais que a célula do controle de qualidade, que passa a mexer só na resolução da cena.
+  ligarTamanhoDasLetras(ascii, () => {
+    ajustar();
+    controle.recomecar();
+  });
   CAMERA.distanciaLivre = distanciaLivreDaCamera(distanciaDaCamera(campo));
 
   const sombras = new Float32Array(MAXIMO_DE_SOMBRAS * 4);
@@ -438,7 +447,8 @@ async function iniciar() {
   }
 
   function quadro(agora) {
-    const aspecto = larguraDaCena / alturaDaCena;
+    // O aspecto é o da grade na tela: a célula nem sempre tem os 2 x 3 dos texels (3 x 4, 5 x 8), e a imagem esticaria.
+    const aspecto = (ascii.colunas * ascii.larguraCelula) / (ascii.linhas * ascii.alturaCelula);
     const { olho, vista, projecao } = camera(aspecto, campo);
     const vp = multiplicar(projecao, vista.matriz);
     const quantidadeDeSombras = atualizarSombras();
@@ -526,8 +536,8 @@ async function iniciar() {
   ligarEntrada(tela);
   const textoDaDica = document.getElementById('dica');
   textoDaDica.textContent = ENTRADA.toque
-    ? 'Arraste à esquerda para andar, à direita para girar a câmera. Segure “correr” para correr.'
-    : 'WASD ou setas andam, Shift corre. Arraste com o mouse para girar a câmera.';
+    ? 'Arraste à esquerda para andar, à direita para girar a câmera. Segure “correr” para correr. A− e A+ mudam as letras.'
+    : 'WASD ou setas andam, Shift corre. Arraste com o mouse para girar a câmera. [ e ] mudam o tamanho das letras.';
   textoDaDica.hidden = false;
 
   // O laço usa passo fixo de 1/60 s e desenha a cada quadro. `pausado` e `relogio` servem aos testes.

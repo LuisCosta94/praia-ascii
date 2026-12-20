@@ -262,6 +262,7 @@ async function iniciar() {
   ajustarTela(tela, ascii);
   addEventListener('resize', () => ajustarTela(tela, ascii));
   ligarControles(tela, ascii);
+  ligarTamanhoDasLetras(ascii, () => ascii.ajustar(tela.width, tela.height, devicePixelRatio));
 
   // Parâmetros de conferência: ?t= congela o tempo, ?z=&x=&y= amplia em um ponto, ?bg= muda o brilho do fundo.
   const parametros = new URLSearchParams(location.search);
