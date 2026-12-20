@@ -1,0 +1,485 @@
+// Transforma qualquer textura de cena em caracteres ASCII coloridos.
+// Contrato da textura: RGBA8 de qualquer tamanho, linha 0 no topo, RGB = cor, A = material / 15.
+// Entre 0 (água) e 1 (espuma), a fração diz quanto da água é espuma.
+// A cor vem da textura `cena`; a letra vem de `forma`, a mesma cena com o tempo em degraus por célula.
+
+const PRIMEIRO_GLIFO = 32;
+const TOTAL_GLIFOS = 95;
+const COLUNAS_MINIMAS = 240;
+const ALTURA_MAXIMA_CELULA = 8;
+const ALTURA_MINIMA_CELULA = 4;
+const ZOOM_MAXIMO = 8;
+
+// A posição na lista é o número do material. Do 5 em diante, o material é parado.
+// densidade: tinta mínima e máxima, em que 1 é o glifo mais cheio.
+// luz: luminosidade da cena que corresponde a cada extremo da densidade.
+// forma: peso do contorno na escolha do glifo.
+// sorteio: variação fixa por célula, que dá textura às áreas lisas sem criar chuvisco.
+const MATERIAIS = [
+  { nome: 'água', glifos: 'vzuea', densidade: [0.52, 0.62], luz: [0.57, 0.74], forma: 0.8, sorteio: 0.02 },
+  { nome: 'espuma', glifos: 'mgONQB0&8%', densidade: [0.80, 0.94], luz: [0.75, 1.00], forma: 0.8, sorteio: 0.12 },
+  { nome: 'céu', glifos: 'XKHEZ', densidade: [0.68, 0.74], luz: [0.45, 0.85], forma: 0.7, sorteio: 0.12 },
+  { nome: 'nuvem', glifos: 'oaeun36O809&%GS', densidade: [0.58, 0.82], luz: [0.62, 0.98], forma: 1.0, sorteio: 0.12 },
+  { nome: 'areia molhável', glifos: 'apqgdbhk', densidade: [0.62, 0.70], luz: [0.50, 0.92], forma: 0.9, sorteio: 0.24 },
+  { nome: 'areia seca', glifos: 'apqgdbhk', densidade: [0.62, 0.70], luz: [0.50, 0.92], forma: 0.9, sorteio: 0.24 },
+  { nome: 'sombra', glifos: 'sctfjyv', densidade: [0.48, 0.56], luz: [0.35, 0.60], forma: 0.9, sorteio: 0.14 },
+  { nome: 'rocha', glifos: '#%&BHKRX8/|LT7VAD', densidade: [0.45, 0.80], luz: [0.10, 0.75], forma: 1.3, sorteio: 0.14 },
+  { nome: 'planta', glifos: '&%8S6G93${}mwYy5gq', densidade: [0.45, 0.78], luz: [0.20, 0.80], forma: 1.3, sorteio: 0.16 },
+  { nome: 'objeto', glifos: 'HMNI/\\TLAE', densidade: [0.45, 1.00], luz: [0.25, 0.85], forma: 1.6, sorteio: 0.00 },
+];
+
+// Um triângulo que cobre a tela inteira.
+const SHADER_VERTICES = `#version 300 es
+void main() {
+  vec2 canto = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+  gl_Position = vec4(canto * 4. - 1., 0, 1);
+}`;
+
+// Um pixel por célula: RGB = cor do caractere, A = índice do glifo / 255.
+const SHADER_GRADE = `#version 300 es
+precision highp float;
+precision highp int;
+
+const int COLUNAS = 4;
+const int LINHAS = 6;
+const int AMOSTRAS = COLUNAS * LINHAS;
+const int ZONAS = 6;
+const int GLIFOS = ${TOTAL_GLIFOS};
+const int MATERIAIS = ${MATERIAIS.length};
+const int PRIMEIRO_PARADO = 5;
+const int ESPUMA = 1;
+const int OBJETO = 9;
+
+uniform sampler2D cena;
+uniform sampler2D forma;
+uniform vec2 tamanhoCena;
+uniform ivec2 tamanhoGrade;
+// Tinta das 6 zonas de cada glifo, em dois vec3 para ocupar menos uniforms.
+uniform vec3 zonasGlifoA[GLIFOS];
+uniform vec3 zonasGlifoB[GLIFOS];
+uniform int materiaisDoGlifo[GLIFOS];
+uniform vec3 densidadeEForma[MATERIAIS];
+uniform vec3 luzESorteio[MATERIAIS];
+out vec4 saida;
+
+float luminosidade(vec3 cor) {
+  return dot(cor, vec3(.299, .587, .114));
+}
+
+float acaso(vec2 p) {
+  p = fract(p * vec2(.1031, .1030));
+  p += dot(p, p.yx + 33.33);
+  return fract((p.x + p.y) * p.x * 7.13);
+}
+
+float somar(vec3 a, vec3 b) {
+  return dot(a, vec3(1)) + dot(b, vec3(1));
+}
+
+float densidadePelaLuz(int material, float luzMedia) {
+  vec2 luz = luzESorteio[material].xy;
+  vec2 faixa = densidadeEForma[material].xy;
+  return mix(faixa.x, faixa.y, clamp((luzMedia - luz.x) / (luz.y - luz.x), 0., 1.));
+}
+
+void main() {
+  ivec2 celula = ivec2(gl_FragCoord.xy);
+
+  vec3 cores[AMOSTRAS];
+  vec3 coresForma[AMOSTRAS];
+  int materiais[AMOSTRAS];
+  int contagem[MATERIAIS];
+  for (int m = 0; m < MATERIAIS; m++) {
+    contagem[m] = 0;
+  }
+  int paradas = 0;
+  float somaEspuma = 0.;
+  for (int j = 0; j < LINHAS; j++) {
+    for (int i = 0; i < COLUNAS; i++) {
+      vec2 dentro = (vec2(i, j) + .5) / vec2(COLUNAS, LINHAS);
+      vec2 ponto = (vec2(celula) + dentro) / vec2(tamanhoGrade) * tamanhoCena;
+      vec4 amostra = texelFetch(forma, ivec2(ponto), 0);
+      int material = int(amostra.a * 15. + .5);
+      cores[j * COLUNAS + i] = texelFetch(cena, ivec2(ponto), 0).rgb;
+      coresForma[j * COLUNAS + i] = amostra.rgb;
+      materiais[j * COLUNAS + i] = material;
+      if (material <= ESPUMA) {
+        // Água e espuma votam juntas, para a célula não alternar entre as duas.
+        material = 0;
+        somaEspuma += amostra.a * 15.;
+      }
+      contagem[material]++;
+      if (material >= PRIMEIRO_PARADO) {
+        paradas++;
+      }
+    }
+  }
+
+  // A célula é parada ou móvel por inteiro, para o que passa ao lado não fazer tremer o que é fixo.
+  // Objeto fino (beiral, mastro) vence com 25%, senão some.
+  bool celulaParada = paradas * 2 >= AMOSTRAS || contagem[OBJETO] * 4 >= AMOSTRAS;
+  int primeiro = celulaParada ? PRIMEIRO_PARADO : 0;
+  int limite = celulaParada ? MATERIAIS : PRIMEIRO_PARADO;
+  int material = 0;
+  int maisVotos = -1;
+  for (int m = primeiro; m < limite; m++) {
+    int votos = contagem[m] * (m == OBJETO ? 3 : 1);
+    if (votos > maisVotos) {
+      maisVotos = votos;
+      material = m;
+    }
+  }
+
+  vec3 somaCor = vec3(0);
+  float somaLuz = 0.;
+  float usadas = 0.;
+  float luzZona[ZONAS] = float[ZONAS](0., 0., 0., 0., 0., 0.);
+  float usadasZona[ZONAS] = float[ZONAS](0., 0., 0., 0., 0., 0.);
+  for (int k = 0; k < AMOSTRAS; k++) {
+    bool amostraParada = materiais[k] >= PRIMEIRO_PARADO;
+    if (amostraParada != celulaParada) {
+      continue;
+    }
+    int zona = (k % COLUNAS) / 2 + (k / COLUNAS) / 2 * 2;
+    somaCor += cores[k];
+    usadas += 1.;
+    float luzAmostra = luminosidade(coresForma[k]);
+    somaLuz += luzAmostra;
+    luzZona[zona] += luzAmostra;
+    usadasZona[zona] += 1.;
+  }
+  vec3 corMedia = somaCor / usadas;
+  float luzMedia = somaLuz / usadas;
+
+  vec3 faixa = densidadeEForma[material];
+  vec3 luz = luzESorteio[material];
+  float densidade = densidadePelaLuz(material, luzMedia);
+  int listas = 1 << material;
+  float parteEspuma = 0.;
+  if (material == 0) {
+    parteEspuma = somaEspuma / float(contagem[0]);
+    densidade = mix(densidade, densidadePelaLuz(ESPUMA, luzMedia), parteEspuma);
+    listas |= 1 << ESPUMA;
+  }
+  vec3 alvoA;
+  vec3 alvoB;
+  for (int zona = 0; zona < ZONAS; zona++) {
+    float desvio = usadasZona[zona] > 0. ? luzZona[zona] / usadasZona[zona] - luzMedia : 0.;
+    float tinta = densidade + faixa.z * desvio;
+    if (material == OBJETO) {
+      // Zona sem amostra está fora da silhueta: o glifo deve deixá-la vazia.
+      tinta *= usadasZona[zona] / float(AMOSTRAS / ZONAS);
+    }
+    if (zona < 3) {
+      alvoA[zona] = tinta;
+    } else {
+      alvoB[zona - 3] = tinta;
+    }
+  }
+  float mediaAlvo = somar(alvoA, alvoB) / 6.;
+  alvoA -= mediaAlvo;
+  alvoB -= mediaAlvo;
+
+  // A forma só pesa onde há contorno; em área lisa, o sorteio escolhe.
+  float contraste = min(1., (dot(alvoA, alvoA) + dot(alvoB, alvoB)) * 12.);
+  int melhorGlifo = 0;
+  float menorErro = 1e9;
+  for (int g = 0; g < GLIFOS; g++) {
+    bool permitido = (materiaisDoGlifo[g] & listas) != 0;
+    if (!permitido) {
+      continue;
+    }
+    float mediaGlifo = somar(zonasGlifoA[g], zonasGlifoB[g]) / 6.;
+    float erroDensidade = mediaGlifo - mediaAlvo;
+    vec3 erroA = zonasGlifoA[g] - mediaGlifo - alvoA;
+    vec3 erroB = zonasGlifoB[g] - mediaGlifo - alvoB;
+    float erro = 12. * erroDensidade * erroDensidade;
+    erro += contraste * (dot(erroA, erroA) + dot(erroB, erroB));
+    erro += luz.z * acaso(vec2(celula) + vec2(g * 7, g * 13));
+    if (material == 0) {
+      // Cada glifo perde força aos poucos conforme a célula se afasta da lista dele.
+      bool glifoDeEspuma = (materiaisDoGlifo[g] >> ESPUMA & 1) == 1;
+      erro += .4 * (glifoDeEspuma ? 1. - parteEspuma : parteEspuma);
+    }
+    if (erro < menorErro) {
+      menorErro = erro;
+      melhorGlifo = g;
+    }
+  }
+
+  vec3 corViva = clamp(mix(vec3(luminosidade(corMedia)), corMedia, 1.15), 0., 1.);
+  saida = vec4(corViva, float(melhorGlifo) / 255.);
+}`;
+
+const SHADER_TELA = `#version 300 es
+precision highp float;
+precision highp int;
+
+uniform sampler2D grade;
+uniform sampler2D atlas;
+uniform ivec2 tamanhoGrade;
+uniform ivec2 tamanhoCelula;
+uniform vec2 origem;
+uniform float alturaTela;
+uniform float brilhoFundo;
+uniform float tintaDoGlifo[${TOTAL_GLIFOS}];
+out vec4 saida;
+
+void main() {
+  vec2 pontoTela = vec2(gl_FragCoord.x, alturaTela - gl_FragCoord.y);
+  ivec2 ponto = ivec2(floor(pontoTela - origem));
+  ivec2 celula = ivec2(floor(vec2(ponto) / vec2(tamanhoCelula)));
+  if (any(lessThan(ponto, ivec2(0))) || any(greaterThanEqual(celula, tamanhoGrade))) {
+    saida = vec4(.024, .039, .063, 1);
+    return;
+  }
+
+  vec4 conteudo = texelFetch(grade, celula, 0);
+  int glifo = int(conteudo.a * 255. + .5);
+  ivec2 dentro = ponto - celula * tamanhoCelula;
+  float tinta = texelFetch(atlas, ivec2(glifo * tamanhoCelula.x, 0) + dentro, 0).r;
+
+  // Compensa a tinta que falta na célula. O limite divide os três canais, para não mudar o matiz.
+  float cobertura = brilhoFundo + (1. - brilhoFundo) * tintaDoGlifo[glifo];
+  vec3 cor = conteudo.rgb / cobertura;
+  cor /= max(1., max(cor.r, max(cor.g, cor.b)));
+  saida = vec4(cor * mix(brilhoFundo, 1., tinta), 1);
+}`;
+
+function criarPrograma(gl, shaderFragmentos) {
+  const programa = gl.createProgram();
+  const fontes = [
+    [gl.VERTEX_SHADER, SHADER_VERTICES],
+    [gl.FRAGMENT_SHADER, shaderFragmentos],
+  ];
+  for (const [tipo, fonte] of fontes) {
+    const shader = gl.createShader(tipo);
+    gl.shaderSource(shader, fonte);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(shader));
+    }
+    gl.attachShader(programa, shader);
+  }
+  gl.linkProgram(programa);
+  if (!gl.getProgramParameter(programa, gl.LINK_STATUS)) {
+    throw new Error(gl.getProgramInfoLog(programa));
+  }
+
+  const locais = {};
+  return {
+    usar() {
+      gl.useProgram(programa);
+    },
+    local(nome) {
+      locais[nome] ??= gl.getUniformLocation(programa, nome);
+      return locais[nome];
+    },
+    ligarTextura(nome, textura, unidade) {
+      gl.activeTexture(gl.TEXTURE0 + unidade);
+      gl.bindTexture(gl.TEXTURE_2D, textura);
+      gl.uniform1i(this.local(nome), unidade);
+    },
+  };
+}
+
+function criarTextura(gl, filtro, repeticaoHorizontal = gl.CLAMP_TO_EDGE) {
+  const textura = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, textura);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filtro);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filtro);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, repeticaoHorizontal);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return textura;
+}
+
+// Textura em que se pode desenhar.
+function criarAlvo(gl, largura, altura) {
+  const textura = criarTextura(gl, gl.NEAREST);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, largura, altura, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  const framebuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, textura, 0);
+  return { textura, framebuffer, largura, altura };
+}
+
+// Desenha os 95 caracteres lado a lado e devolve a tinta de cada pixel, de 0 a 255.
+function rasterizarGlifos(larguraCelula, alturaCelula) {
+  const canvas = document.createElement('canvas');
+  canvas.width = larguraCelula * TOTAL_GLIFOS;
+  canvas.height = alturaCelula;
+  const contexto = canvas.getContext('2d', { willReadFrequently: true });
+  contexto.fillStyle = 'black';
+  contexto.fillRect(0, 0, canvas.width, canvas.height);
+  contexto.fillStyle = 'white';
+  contexto.strokeStyle = 'white';
+  contexto.textAlign = 'center';
+  // Letra grande, engrossada e estreitada até a largura da célula: é a tinta que dá brilho à imagem.
+  contexto.font = `bold ${alturaCelula * 1.3}px Consolas, Menlo, "DejaVu Sans Mono", monospace`;
+  contexto.lineWidth = alturaCelula * 0.04;
+  contexto.lineJoin = 'round';
+  const estreitar = Math.min(1, larguraCelula / contexto.measureText('M').width);
+  for (let glifo = 0; glifo < TOTAL_GLIFOS; glifo++) {
+    const caractere = String.fromCharCode(PRIMEIRO_GLIFO + glifo);
+    contexto.save();
+    contexto.beginPath();
+    contexto.rect(glifo * larguraCelula, 0, larguraCelula, alturaCelula);
+    contexto.clip();
+    contexto.translate((glifo + 0.5) * larguraCelula, alturaCelula * 0.84);
+    contexto.scale(estreitar, 1);
+    contexto.fillText(caractere, 0, 0);
+    contexto.strokeText(caractere, 0, 0);
+    contexto.restore();
+  }
+  const rgba = contexto.getImageData(0, 0, canvas.width, canvas.height).data;
+  return new Uint8Array(canvas.width * canvas.height).map((_, i) => rgba[i * 4]);
+}
+
+// Fração de tinta de cada glifo: na célula inteira e em 2 x 3 zonas (zonas relativas ao glifo mais cheio).
+function medirTinta(pixels, larguraCelula, alturaCelula) {
+  const larguraAtlas = larguraCelula * TOTAL_GLIFOS;
+  const areaCelula = larguraCelula * alturaCelula;
+  const total = new Float32Array(TOTAL_GLIFOS);
+  const zonas = new Float32Array(TOTAL_GLIFOS * 6);
+  for (let y = 0; y < alturaCelula; y++) {
+    for (let x = 0; x < larguraAtlas; x++) {
+      const glifo = Math.floor(x / larguraCelula);
+      const coluna = Math.floor((x % larguraCelula) * 2 / larguraCelula);
+      const linha = Math.floor(y * 3 / alturaCelula);
+      const tinta = pixels[y * larguraAtlas + x] / 255;
+      total[glifo] += tinta / areaCelula;
+      zonas[glifo * 6 + linha * 2 + coluna] += tinta / (areaCelula / 6);
+    }
+  }
+  const maisCheio = Math.max(...total);
+  return { total, zonas: zonas.map(zona => zona / maisCheio) };
+}
+
+class Ascii {
+  constructor(gl, proporcao) {
+    this.gl = gl;
+    this.proporcao = proporcao;
+    this.brilhoFundo = 0.39;
+    this.zoom = 1;
+    this.x = 0;
+    this.y = 0;
+    this.programaGrade = criarPrograma(gl, SHADER_GRADE);
+    this.programaTela = criarPrograma(gl, SHADER_TELA);
+    this.atlas = criarTextura(gl, gl.NEAREST);
+    this.enviarMateriais();
+  }
+
+  enviarMateriais() {
+    const gl = this.gl;
+    const programa = this.programaGrade;
+
+    // As formas são medidas em um tamanho fixo, para a escolha do glifo não depender da janela.
+    const { zonas } = medirTinta(rasterizarGlifos(20, 32), 20, 32);
+    const zonasA = zonas.filter((_, i) => i % 6 < 3);
+    const zonasB = zonas.filter((_, i) => i % 6 >= 3);
+
+    const materiaisDoGlifo = new Int32Array(TOTAL_GLIFOS);
+    MATERIAIS.forEach((material, numero) => {
+      for (const caractere of material.glifos) {
+        materiaisDoGlifo[caractere.charCodeAt(0) - PRIMEIRO_GLIFO] |= 1 << numero;
+      }
+    });
+
+    programa.usar();
+    gl.uniform3fv(programa.local('zonasGlifoA'), zonasA);
+    gl.uniform3fv(programa.local('zonasGlifoB'), zonasB);
+    gl.uniform1iv(programa.local('materiaisDoGlifo'), materiaisDoGlifo);
+    gl.uniform3fv(programa.local('densidadeEForma'), MATERIAIS.flatMap(m => [...m.densidade, m.forma]));
+    gl.uniform3fv(programa.local('luzESorteio'), MATERIAIS.flatMap(m => [...m.luz, m.sorteio]));
+  }
+
+  // Usa a maior célula que ainda dê o mínimo de colunas. Larguras e alturas em pixels da tela.
+  ajustar(larguraTela, alturaTela, pixelsPorPonto) {
+    const gl = this.gl;
+    const alturaLivre = Math.min(alturaTela, larguraTela / this.proporcao);
+    let alturaCelula = Math.max(ALTURA_MINIMA_CELULA, Math.round(ALTURA_MAXIMA_CELULA * pixelsPorPonto));
+    let grade = this.calcularGrade(alturaLivre, alturaCelula);
+    while (grade.colunas < COLUNAS_MINIMAS && alturaCelula > ALTURA_MINIMA_CELULA) {
+      alturaCelula--;
+      grade = this.calcularGrade(alturaLivre, alturaCelula);
+    }
+    Object.assign(this, grade, { larguraTela, alturaTela });
+
+    if (this.grade) {
+      gl.deleteTexture(this.grade.textura);
+      gl.deleteFramebuffer(this.grade.framebuffer);
+    }
+    this.grade = criarAlvo(gl, this.colunas, this.linhas);
+    this.ampliar(this.zoom, larguraTela / 2, alturaTela / 2);
+  }
+
+  calcularGrade(alturaLivre, alturaCelula) {
+    const larguraCelula = Math.round(alturaCelula * 0.625);
+    const linhas = Math.max(1, Math.floor(alturaLivre / alturaCelula));
+    const colunas = Math.round(linhas * alturaCelula * this.proporcao / larguraCelula);
+    return { larguraCelula, alturaCelula, colunas, linhas };
+  }
+
+  // Amplia em passos inteiros, mantendo fixo o ponto (x, y) da tela.
+  ampliar(zoom, x, y) {
+    const gl = this.gl;
+    const novoZoom = Math.max(1, Math.min(ZOOM_MAXIMO, zoom));
+    const razao = novoZoom / this.zoom;
+    this.x = x - (x - this.x) * razao;
+    this.y = y - (y - this.y) * razao;
+    this.zoom = novoZoom;
+
+    // Redesenhar as letras no tamanho final mantém as bordas nítidas.
+    const largura = this.larguraCelula * novoZoom;
+    const altura = this.alturaCelula * novoZoom;
+    const pixels = rasterizarGlifos(largura, altura);
+    this.tintaDoGlifo = medirTinta(pixels, largura, altura).total;
+    gl.bindTexture(gl.TEXTURE_2D, this.atlas);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, largura * TOTAL_GLIFOS, altura, 0, gl.RED, gl.UNSIGNED_BYTE, pixels);
+    this.mover(0, 0);
+  }
+
+  mover(dx, dy) {
+    const larguraCena = this.colunas * this.larguraCelula * this.zoom;
+    const alturaCena = this.linhas * this.alturaCelula * this.zoom;
+    this.x = this.limitar(this.x + dx, larguraCena, this.larguraTela);
+    this.y = this.limitar(this.y + dy, alturaCena, this.alturaTela);
+  }
+
+  // Centraliza a cena que cabe na tela; a que não cabe nunca descobre a borda.
+  limitar(posicao, tamanhoCena, tamanhoTela) {
+    if (tamanhoCena <= tamanhoTela) {
+      return Math.floor((tamanhoTela - tamanhoCena) / 2);
+    }
+    return Math.max(tamanhoTela - tamanhoCena, Math.min(0, posicao));
+  }
+
+  desenhar(cena, forma) {
+    const gl = this.gl;
+
+    const programaGrade = this.programaGrade;
+    programaGrade.usar();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.grade.framebuffer);
+    gl.viewport(0, 0, this.colunas, this.linhas);
+    programaGrade.ligarTextura('cena', cena.textura, 0);
+    programaGrade.ligarTextura('forma', forma.textura, 1);
+    gl.uniform2f(programaGrade.local('tamanhoCena'), cena.largura, cena.altura);
+    gl.uniform2i(programaGrade.local('tamanhoGrade'), this.colunas, this.linhas);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    const programaTela = this.programaTela;
+    programaTela.usar();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.larguraTela, this.alturaTela);
+    programaTela.ligarTextura('grade', this.grade.textura, 0);
+    programaTela.ligarTextura('atlas', this.atlas, 1);
+    gl.uniform2i(programaTela.local('tamanhoGrade'), this.colunas, this.linhas);
+    gl.uniform2i(programaTela.local('tamanhoCelula'), this.larguraCelula * this.zoom, this.alturaCelula * this.zoom);
+    gl.uniform2f(programaTela.local('origem'), Math.round(this.x), Math.round(this.y));
+    gl.uniform1f(programaTela.local('alturaTela'), this.alturaTela);
+    gl.uniform1f(programaTela.local('brilhoFundo'), this.brilhoFundo);
+    gl.uniform1fv(programaTela.local('tintaDoGlifo'), this.tintaDoGlifo);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+}

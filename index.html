@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Praia em ASCII</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: rgb(6, 10, 16);
+      overflow: hidden;
+    }
+    canvas {
+      display: block;
+      position: fixed;
+      inset: 0;
+      cursor: grab;
+    }
+    #erro {
+      position: relative;
+      padding: 2em;
+      color: white;
+      font: 16px sans-serif;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="tela" role="img" aria-label="Praia ensolarada com mar, nuvens e um templo no penhasco, desenhada com caracteres ASCII"></canvas>
+  <p id="erro" role="alert" hidden></p>
+  <script src="cena.js"></script>
+  <script src="ascii.js"></script>
+  <script src="praia.js"></script>
+</body>
+</html>
