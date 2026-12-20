@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>Praia em ASCII: o mundo</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: rgb(6, 10, 16); overflow: hidden; overscroll-behavior: none; }
+    canvas { display: block; position: fixed; inset: 0; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+    #outra { position: fixed; top: 8px; left: 10px; font: 12px/1 sans-serif; color: rgba(255,255,255,.55); text-decoration: none; text-shadow: 0 0 3px #000; z-index: 3; }
+    #outra:hover { color: #fff; }
+    #correr { position: fixed; right: 22px; bottom: 28px; width: 76px; height: 76px; border-radius: 50%; border: 2px solid rgba(255,255,255,.5); background: rgba(255,255,255,.14); color: rgba(255,255,255,.8); font: 600 13px sans-serif; display: none; align-items: center; justify-content: center; touch-action: none; user-select: none; z-index: 3; }
+    #correr.ativo { background: rgba(255,255,255,.38); }
+    #pino { position: fixed; width: 108px; height: 108px; margin: -54px 0 0 -54px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); display: none; pointer-events: none; z-index: 3; }
+    #pino i { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px; border-radius: 50%; background: rgba(255,255,255,.4); }
+    #erro { position: relative; padding: 2em; color: white; font: 16px sans-serif; }
+  </style>
+</head>
+<body>
+  <canvas id="tela" role="img" aria-label="Praia ensolarada com penhasco e templo, feita de caracteres ASCII, onde um personagem anda"></canvas>
+  <a id="outra" href="index.html">praia animada</a>
+  <div id="pino"><i></i></div>
+  <div id="correr">correr</div>
+  <p id="erro" role="alert" hidden></p>
+  <script src="ascii.js"></script>
+  <script src="mundo.js"></script>
+</body>
+</html>

@@ -16,6 +16,15 @@
       inset: 0;
       cursor: grab;
     }
+    #outra {
+      position: fixed;
+      top: 8px;
+      left: 10px;
+      z-index: 1;
+      color: rgba(255, 255, 255, .7);
+      font: 14px sans-serif;
+      text-shadow: 0 0 3px black;
+    }
     #erro {
       position: relative;
       padding: 2em;
@@ -26,6 +35,7 @@
 </head>
 <body>
   <canvas id="tela" role="img" aria-label="Praia ensolarada com mar, nuvens e um templo no penhasco, desenhada com caracteres ASCII"></canvas>
+  <a id="outra" href="mundo.html">entrar no mundo 3D</a>
   <p id="erro" role="alert" hidden></p>
   <script src="cena.js"></script>
   <script src="ascii.js"></script>

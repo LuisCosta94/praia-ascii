@@ -26,6 +26,7 @@ const MATERIAIS = [
   { nome: 'rocha', glifos: '#%&BHKRX8/|LT7VAD', densidade: [0.45, 0.80], luz: [0.10, 0.75], forma: 1.3, sorteio: 0.14 },
   { nome: 'planta', glifos: '&%8S6G93${}mwYy5gq', densidade: [0.45, 0.78], luz: [0.20, 0.80], forma: 1.3, sorteio: 0.16 },
   { nome: 'objeto', glifos: 'HMNI/\\TLAE', densidade: [0.45, 1.00], luz: [0.25, 0.85], forma: 1.6, sorteio: 0.00 },
+  { nome: 'personagem', glifos: 'HMNWB8#&@', densidade: [0.78, 1.00], luz: [0.25, 0.90], forma: 1.6, sorteio: 0.00 },
 ];
 
 // Um triângulo que cobre a tela inteira.
@@ -60,6 +61,7 @@ uniform vec3 zonasGlifoB[GLIFOS];
 uniform int materiaisDoGlifo[GLIFOS];
 uniform vec3 densidadeEForma[MATERIAIS];
 uniform vec3 luzESorteio[MATERIAIS];
+uniform bool modoMundo;
 out vec4 saida;
 
 float luminosidade(vec3 cor) {
@@ -93,6 +95,7 @@ void main() {
     contagem[m] = 0;
   }
   int paradas = 0;
+  float sorteioMundo = 0.;
   float somaEspuma = 0.;
   for (int j = 0; j < LINHAS; j++) {
     for (int i = 0; i < COLUNAS; i++) {
@@ -100,7 +103,11 @@ void main() {
       vec2 ponto = (vec2(celula) + dentro) / vec2(tamanhoGrade) * tamanhoCena;
       vec4 amostra = texelFetch(forma, ivec2(ponto), 0);
       int material = int(amostra.a * 15. + .5);
-      cores[j * COLUNAS + i] = texelFetch(cena, ivec2(ponto), 0).rgb;
+      vec4 corAmostra = texelFetch(cena, ivec2(ponto), 0);
+      cores[j * COLUNAS + i] = corAmostra.rgb;
+      if (i == COLUNAS / 2 && j == LINHAS / 2) {
+        sorteioMundo = corAmostra.a;
+      }
       coresForma[j * COLUNAS + i] = amostra.rgb;
       materiais[j * COLUNAS + i] = material;
       if (material <= ESPUMA) {
@@ -117,13 +124,13 @@ void main() {
 
   // A célula é parada ou móvel por inteiro, para o que passa ao lado não fazer tremer o que é fixo.
   // Objeto fino (beiral, mastro) vence com 25%, senão some.
-  bool celulaParada = paradas * 2 >= AMOSTRAS || contagem[OBJETO] * 4 >= AMOSTRAS;
+  bool celulaParada = paradas * 2 >= AMOSTRAS || (contagem[OBJETO] + contagem[OBJETO + 1]) * 4 >= AMOSTRAS;
   int primeiro = celulaParada ? PRIMEIRO_PARADO : 0;
   int limite = celulaParada ? MATERIAIS : PRIMEIRO_PARADO;
   int material = 0;
   int maisVotos = -1;
   for (int m = primeiro; m < limite; m++) {
-    int votos = contagem[m] * (m == OBJETO ? 3 : 1);
+    int votos = contagem[m] * (m >= OBJETO ? 3 : 1);
     if (votos > maisVotos) {
       maisVotos = votos;
       material = m;
@@ -166,7 +173,7 @@ void main() {
   for (int zona = 0; zona < ZONAS; zona++) {
     float desvio = usadasZona[zona] > 0. ? luzZona[zona] / usadasZona[zona] - luzMedia : 0.;
     float tinta = densidade + faixa.z * desvio;
-    if (material == OBJETO) {
+    if (material >= OBJETO) {
       // Zona sem amostra está fora da silhueta: o glifo deve deixá-la vazia.
       tinta *= usadasZona[zona] / float(AMOSTRAS / ZONAS);
     }
@@ -195,7 +202,8 @@ void main() {
     vec3 erroB = zonasGlifoB[g] - mediaGlifo - alvoB;
     float erro = 12. * erroDensidade * erroDensidade;
     erro += contraste * (dot(erroA, erroA) + dot(erroB, erroB));
-    erro += luz.z * acaso(vec2(celula) + vec2(g * 7, g * 13));
+    vec2 semente = modoMundo ? vec2(sorteioMundo * 997., 31.) : vec2(celula);
+    erro += luz.z * acaso(semente + vec2(g * 7, g * 13));
     if (material == 0) {
       // Cada glifo perde força aos poucos conforme a célula se afasta da lista dele.
       bool glifoDeEspuma = (materiaisDoGlifo[g] >> ESPUMA & 1) == 1;
@@ -361,6 +369,9 @@ class Ascii {
     this.proporcao = proporcao;
     this.brilhoFundo = 0.39;
     this.zoom = 1;
+    this.alturaCelulaFixa = 0;
+    this.cobrirTela = false;
+    this.modoMundo = false;
     this.x = 0;
     this.y = 0;
     this.programaGrade = criarPrograma(gl, SHADER_GRADE);
@@ -396,10 +407,13 @@ class Ascii {
   // Usa a maior célula que ainda dê o mínimo de colunas. Larguras e alturas em pixels da tela.
   ajustar(larguraTela, alturaTela, pixelsPorPonto) {
     const gl = this.gl;
+    if (this.cobrirTela) {
+      this.proporcao = larguraTela / alturaTela;
+    }
     const alturaLivre = Math.min(alturaTela, larguraTela / this.proporcao);
-    let alturaCelula = Math.max(ALTURA_MINIMA_CELULA, Math.round(ALTURA_MAXIMA_CELULA * pixelsPorPonto));
+    let alturaCelula = this.alturaCelulaFixa || Math.max(ALTURA_MINIMA_CELULA, Math.round(ALTURA_MAXIMA_CELULA * pixelsPorPonto));
     let grade = this.calcularGrade(alturaLivre, alturaCelula);
-    while (grade.colunas < COLUNAS_MINIMAS && alturaCelula > ALTURA_MINIMA_CELULA) {
+    while (!this.alturaCelulaFixa && grade.colunas < COLUNAS_MINIMAS && alturaCelula > ALTURA_MINIMA_CELULA) {
       alturaCelula--;
       grade = this.calcularGrade(alturaLivre, alturaCelula);
     }
@@ -415,8 +429,8 @@ class Ascii {
 
   calcularGrade(alturaLivre, alturaCelula) {
     const larguraCelula = Math.round(alturaCelula * 0.625);
-    const linhas = Math.max(1, Math.floor(alturaLivre / alturaCelula));
-    const colunas = Math.round(linhas * alturaCelula * this.proporcao / larguraCelula);
+    const linhas = Math.max(1, (this.cobrirTela ? Math.ceil : Math.floor)(alturaLivre / alturaCelula));
+    const colunas = (this.cobrirTela ? Math.ceil : Math.round)(linhas * alturaCelula * this.proporcao / larguraCelula);
     return { larguraCelula, alturaCelula, colunas, linhas };
   }
 
@@ -466,6 +480,7 @@ class Ascii {
     programaGrade.ligarTextura('forma', forma.textura, 1);
     gl.uniform2f(programaGrade.local('tamanhoCena'), cena.largura, cena.altura);
     gl.uniform2i(programaGrade.local('tamanhoGrade'), this.colunas, this.linhas);
+    gl.uniform1i(programaGrade.local('modoMundo'), this.modoMundo ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     const programaTela = this.programaTela;
